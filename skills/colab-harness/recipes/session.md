@@ -24,6 +24,8 @@ NO RUNTIME:
    node colab.mjs status                 # GPU, jobs, vLLM, lease left
    ```
 
+   `start` checks the tunnel health response before adopting a URL; saved cell output can name a dead VM.
+   The notebook stays open through transient tunnel failures; six consecutive misses confirm runtime loss.
    `connect` skips runtimes already bound to another session, retires
    published records that no longer answer, and prints the cost rate.
 3. Leave the notebook tab open: its last cell is the lease watchdog, and it

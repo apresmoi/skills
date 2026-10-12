@@ -589,7 +589,9 @@ repeat steps 2 and 3.`); return;
       console.log(`installed from ${path.basename(src)} → ${GOOGLE_COOKIES} · ${g.length} google cookies of ${rows.length} · earliest expiry ${earliest}`);
       if (opt["no-seed"]) return;
       console.log("seeding the playwright profile and checking the sign-in…");
-      process.exit(await runStart("seed"));
+      const code=await runStart("seed");
+      if(code===0){const c=await loadConfig();c.auth_verified_at=new Date().toISOString();if(c.auth_fallback_at){c.starter="playwright";delete c.auth_fallback_at;}await saveConfig(c);}
+      process.exit(code);
     }
     if (sub === "status") { try { await stat(GOOGLE_COOKIES); } catch { console.log(`google cookies: none (${GOOGLE_COOKIES}); run: node colab.mjs auth`); process.exit(1); } process.exit(await runStart("status")); }
     if (sub === "remove") { await unlink(GOOGLE_COOKIES).catch(() => {}); await rm(path.join(HOME, "chrome"), { recursive: true, force: true }); console.log("removed the google cookie file and the playwright profile"); return; }
@@ -598,23 +600,33 @@ repeat steps 2 and 3.`); return;
 
   if (cmd === "start") {
     const cfg = await loadConfig(); const via = opt.via ?? cfg.starter;
+    const chromeStart=()=>new Promise((resolve,reject)=>{const p=spawn(process.execPath,[path.join(SCRIPTS,"colab-chrome-start.mjs"),"--session",SESSION_NAME,"--gpu",opt.gpu??cfg.gpu??"L4"],{stdio:"inherit",env:process.env});p.once("error",reject);p.once("exit",c=>c===0?resolve():reject(Error("Chrome starter failed")));});
     if (!via) die("no starter set. Ask the user: playwright (headless, own Google-signed-in profile) or chrome (the Claude extension)? Then: node colab.mjs config set starter <choice>, or pass --via for this run.");
-    if (via === "chrome") { console.log("starter=chrome: drive the Claude in Chrome extension yourself: open the notebook, Runtime → Change runtime type → " + (opt.gpu ?? cfg.gpu ?? "L4") + ", Run all, then `node colab.mjs connect`. Or: start --via playwright"); return; }
+    if (via === "chrome") {
+      await chromeStart();return;
+    }
     if (via !== "playwright") die("--via must be playwright or chrome");
     // Detached: colab-start keeps the notebook tab open (the watchdog cell) until the runtime dies.
     const { openSync } = await import("node:fs"); await mkdir(HOME, { recursive: true, mode: 0o700 });
-    const logFile = path.join(HOME, "start.log"); const fd = openSync(logFile, "a");
+    const logFile = path.join(HOME, `start-${SESSION_NAME}-${Date.now()}.log`); const fd = openSync(logFile, "a");
+    const lastStart = lastStartFile(SESSION_NAME); let before = null; try { before = (await stat(lastStart)).mtimeMs; } catch {}
     let ref = "main"; try { ref = execFileSync("git", ["ls-remote", "https://github.com/apresmoi/skills", "main"], { stdio: ["ignore", "pipe", "ignore"], timeout: 15000 }).toString().slice(0, 40); } catch { /* offline: branch */ }
     const args = [path.join(SCRIPTS, "colab-start.mjs"), "start", "--gpu", opt.gpu ?? cfg.gpu ?? "L4", "--ref", ref,
                   "--session", SESSION_NAME, ...(opt.headed ? ["--headed"] : [])];
     const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd] }); child.unref();
     console.error(`starting a ${opt.gpu ?? cfg.gpu ?? "L4"} runtime through playwright (pid ${child.pid}, log ${logFile}); waiting for the tunnel URL…`);
-    const t0 = Date.now(); const lastStart = lastStartFile(SESSION_NAME); let before = null; try { before = (await stat(lastStart)).mtimeMs; } catch { /* none */ }
+    const t0 = Date.now();
     while (Date.now() - t0 < 7 * 60 * 1000) {
       await new Promise((r) => setTimeout(r, 5000));
       try { const st = await stat(lastStart); if (st.mtimeMs !== before) { const rec = JSON.parse(await readFile(lastStart, "utf8")); console.log(`runtime up: ${rec.url}`); console.error("next: node colab.mjs connect"); return; } } catch { /* not yet */ }
       const tail = (await readFile(logFile, "utf8").catch(() => "")).trim().split("\n").slice(-1)[0] ?? "";
-      if (/AUTH_EXPIRED|NO_COOKIES|not signed in/.test(tail)) die("start failed: Google auth missing or expired for the playwright profile. Send the user the steps from `node colab.mjs auth`, then they run `auth install`.", 3);
+      if (/AUTH_EXPIRED|NO_COOKIES|not signed in/.test(tail)) {
+        if(cfg.shared_browser_endpoint && Date.now()-Date.parse(cfg.auth_verified_at??"")<(cfg.chrome_fallback_within_ms??0)) {
+          cfg.starter="chrome";cfg.auth_fallback_at=new Date().toISOString();await saveConfig(cfg);
+          console.error("shared auth expired within one day; using logged-in Chrome");await chromeStart();return;
+        }
+        die("start failed: Google authentication expired",3);
+      }
       if (/colab-start: /.test(tail) && !/playwright from/.test(tail)) die(`start failed: ${tail.replace(/^.*colab-start: /, "")}`, 1);
       let alive = true; try { process.kill(child.pid, 0); } catch { alive = false; }
       if (!alive) die(`start failed; last log line: ${tail}`, 1);

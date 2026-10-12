@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { tunnelResponds, waitForRuntimeEnd } from "./colab-runtime-watch.mjs";
 
 const HOME = process.env.COLAB_HARNESS_HOME ?? path.join(homedir(), ".colab-harness");
 const BASE_PROFILE = path.join(HOME, "chrome");
@@ -49,6 +50,7 @@ const opt = {}; for (let i = 0; i < argv.length; i++) if (argv[i].startsWith("--
 const GPU = String(opt.gpu ?? "L4").toUpperCase();
 const log = (m) => console.error(`[colab-start ${new Date().toISOString().slice(11, 19)}] ${m}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let sharedBrowser = null;
 
 async function loadPlaywright() {
   const cfg = JSON.parse(await readFile(CONFIG, "utf8").catch(() => "{}"));
@@ -94,12 +96,20 @@ async function cloneProfileIfNeeded() {
 }
 
 async function launch(pw, headed) {
+  const config = JSON.parse(await readFile(CONFIG, "utf8").catch(() => "{}"));
+  if (cmd !== "broker" && cmd !== "seed" && config.shared_browser_endpoint) {
+    const state = JSON.parse(await readFile(config.shared_browser_endpoint, "utf8"));
+    if (!/^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\//.test(state.endpoint)) throw Error("SHARED_BROWSER_ENDPOINT_INVALID");
+    sharedBrowser = await pw.chromium.connectOverCDP(state.endpoint);
+    return sharedBrowser.contexts()[0];
+  }
   await mkdir(PROFILE, { recursive: true, mode: 0o700 });
   await cloneProfileIfNeeded();
   await clearStaleProfileLock();
   return pw.chromium.launchPersistentContext(PROFILE, {
     channel: "chrome", headless: !headed, viewport: { width: 1440, height: 900 },
-    ignoreDefaultArgs: ["--enable-automation"], args: ["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check"],
+    ignoreDefaultArgs: ["--enable-automation"], args: ["--disable-blink-features=AutomationControlled", "--no-first-run", "--no-default-browser-check",
+      ...(cmd === "broker" ? ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"] : [])],
   });
 }
 
@@ -206,8 +216,9 @@ async function waitForTunnel(page, timeoutMs = Number(opt["timeout-min"] ?? 6) *
     let text = "";
     for (const f of page.frames()) text += "\n" + (await f.evaluate(() => document.body?.innerText ?? "").catch(() => ""));
     if (/(^|\n)token: generated for this session/.test(text)) throw new Error("SECRET_MISSING: the notebook could not read the HARNESS_TOKEN secret (no notebook access granted, or the secret is missing); see recipes/setup-token.md");
-    const m = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-    if (m) return m[0];
+    const candidates = [...new Set(text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/g) ?? [])].reverse();
+    // Saved notebook output may contain a dead runtime URL. Verify the live endpoint before adopting it.
+    for (const url of candidates) if (await tunnelResponds(url)) return url;
     const g = text.match(/NVIDIA [^\n,]+/); if (g && g[0] !== lastGpu) { lastGpu = g[0]; log(`VM up: ${lastGpu}`); }
     const bad = text.match(/[^\n]*(?:Cannot connect to GPU backend|Unable to connect to the runtime|cannot currently connect)[^\n]*/i);
     if (bad) throw new Error("COLAB: " + bad[0].trim());
@@ -218,13 +229,43 @@ async function waitForTunnel(page, timeoutMs = Number(opt["timeout-min"] ?? 6) *
 
 async function main() {
   const pw = await loadPlaywright();
+  if (cmd === "broker") {
+    if (SESSION_NAME !== "default") throw Error("Shared browser must own the single default profile");
+    const config = JSON.parse(await readFile(CONFIG, "utf8"));
+    if (!path.isAbsolute(config.shared_browser_endpoint ?? "")) throw Error("Shared browser endpoint file required");
+    const context = await launch(pw, !!opt.headed), page = await context.newPage();
+    await page.goto("https://colab.research.google.com/", {waitUntil:"domcontentloaded",timeout:60000});
+    await page.waitForTimeout(3000);
+    if (/accounts\.google\.com/.test(page.url()) || !await accountLabel(page)) {
+      if(Date.now()-Date.parse(config.auth_verified_at??"") < (config.chrome_fallback_within_ms??0)) {
+        config.starter="chrome";config.auth_fallback_at=new Date().toISOString();
+        await writeFile(CONFIG,JSON.stringify(config,null,2)+"\n",{mode:0o600});
+        log("shared Google auth expired within one day; restarts now use logged-in Chrome");
+      }
+      throw Error("AUTH_EXPIRED");
+    }
+    const [port, route] = (await readFile(path.join(PROFILE,"DevToolsActivePort"),"utf8")).trim().split("\n");
+    const endpoint = `ws://127.0.0.1:${port}${route}`;
+    const save = () => writeFile(config.shared_browser_endpoint,JSON.stringify({endpoint,pid:process.pid,at:new Date().toISOString(),verified:true})+"\n",{mode:0o600});
+    await save();log("shared Google browser verified; one profile for all runtime tabs");
+    for(const notebook of config.shared_notebooks ?? []) {
+      if(!/^https:\/\/colab\.research\.google\.com\//.test(notebook))throw Error("Shared notebook URL invalid");
+      const tab=await context.newPage();await tab.goto(notebook,{waitUntil:"domcontentloaded",timeout:60000});
+      await dismissDialogs(tab);
+    }
+    const timer=setInterval(()=>{void save().catch(()=>process.exit(71));},15000);
+    for (const signal of ["SIGTERM","SIGINT"]) process.once(signal,()=>{clearInterval(timer);void context.close().finally(()=>process.exit(0));});
+    context.on("close",()=>process.exit(1));
+    await new Promise(()=>{});
+  }
   const profileExists = await stat(path.join(PROFILE, "Default")).then(() => true).catch(() => false);
   const cookiesExist = await stat(COOKIES).then(() => true).catch(() => false);
-  if (cmd === "seed" || (!profileExists && cookiesExist)) {
+  const shared = JSON.parse(await readFile(CONFIG, "utf8")).shared_browser_endpoint;
+  if (cmd === "seed" || (!shared && !profileExists && cookiesExist)) {
     try { await seedProfile(pw); } catch (e) { if (e.message === "NO_COOKIES") { console.log("no google cookie file: run `node colab.mjs auth` for the export steps"); process.exit(3); } throw e; }
     if (cmd === "seed") { const c2 = await launch(pw, false); const pg = c2.pages()[0] ?? await c2.newPage(); await pg.goto("https://colab.research.google.com/", { waitUntil: "domcontentloaded", timeout: 60000 }); await pg.waitForTimeout(3000); const label = /accounts\.google\.com/.test(pg.url()) ? null : await accountLabel(pg); await c2.close(); console.log(label ? `signed in: ${label}` : "cookies did not sign in (expired or wrong account): re-export and `auth install` again"); process.exit(label ? 0 : 1); }
   }
-  const ctx = await launch(pw, !!opt.headed); const page = ctx.pages()[0] ?? await ctx.newPage();
+  const ctx = await launch(pw, !!opt.headed); const page = sharedBrowser ? await ctx.newPage() : ctx.pages()[0] ?? await ctx.newPage();
   try {
     if (cmd === "status") {
       await page.goto("https://colab.research.google.com/", { waitUntil: "domcontentloaded", timeout: 60000 }); await page.waitForTimeout(3000);
@@ -261,17 +302,13 @@ async function main() {
     if (!opt["no-wait"]) {
       // The tab must stay open: the notebook's last cell is the lease watchdog.
       log("holding the notebook tab open for the watchdog; exits when the runtime is gone");
-      for (;;) {
-        await sleep(30000);
-        const alive = await fetch(url + "/health", { signal: AbortSignal.timeout(8000) }).then((r) => r.status !== 530).catch(() => false);
-        if (!alive) { log("runtime gone"); break; }
-        await dismissDialogs(page);
-      }
+      await waitForRuntimeEnd(url, { log, onTick: () => dismissDialogs(page) });
+      log("runtime gone after six consecutive failed health checks");
     }
   } catch (e) {
     await page.screenshot({ path: path.join(HOME, "start-error.png") }).catch(() => {});
     if (e.message === "NOT_LOGGED_IN") { console.error("colab-start: AUTH_EXPIRED: the Google cookies no longer sign in. Ask the user to re-export (node colab.mjs auth) and run `auth install`."); process.exit(3); }
     console.error("colab-start: " + e.message); process.exit(1);
-  } finally { await ctx.close().catch(() => {}); }
+  } finally { if(sharedBrowser)await page.close().catch(()=>{});else await ctx.close().catch(() => {}); }
 }
 main();
