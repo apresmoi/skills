@@ -37,6 +37,8 @@ const USAGE = `colab-harness — use a Colab GPU runtime from here.
   node colab.mjs connect [url] [token]       save this session; with no url, finds the runtime the notebook
                                              registered in the worker registry (config set relay <url>), or failing
                                              that published to Hugging Face (<user>/colab-harness-state, private)
+  node colab.mjs relay setup | relay address   one time: deploy the worker registry (relay/) to your Cloudflare account,
+                                             lock it with the harness token, save its address / print the address
   node colab.mjs workers [--json]            every Colab worker that is up, from the registry: time left, GPU, jobs, address
   node colab.mjs workers keep <id> [--minutes 120] | workers release <id>
                                              extend or stop a worker through the registry (applies within ~20 s)
@@ -544,6 +546,23 @@ const main = async () => {
     return;
   }
 
+  if (cmd === "relay") {
+    // One-time: put the registry (relay/) on the user's own Cloudflare account, lock it with the harness token, remember its address.
+    const cfg = await loadConfig(); const [sub] = rest; const dir = path.join(SCRIPTS, "..", "relay");
+    if (sub === "address") { if (!cfg.relay) die("no worker registry set: node colab.mjs relay setup"); process.stdout.write(cfg.relay); return; }
+    if (sub !== "setup") die("relay setup | relay address");
+    const token = (await readFile(TOKEN_FILE, "utf8").catch(() => die("no token yet: node colab.mjs init"))).trim();
+    const wrangler = (args, input) => execFileSync("npx", ["--yes", "wrangler@4", ...args], { cwd: dir, input, stdio: [input ? "pipe" : "ignore", "pipe", "inherit"] }).toString();
+    console.error("deploying the registry to Cloudflare (a browser login opens if wrangler is not signed in)…");
+    const url = wrangler(["deploy"]).match(/https:\/\/[a-z0-9.-]+\.workers\.dev/)?.[0];
+    if (!url) die("relay setup: the deploy printed no workers.dev address; run `npx wrangler deploy` in relay/ to see why");
+    wrangler(["secret", "put", "RELAY_TOKEN"], token);
+    cfg.relay = url; await saveConfig(cfg);
+    const { workers } = await relayCall(url, "/workers");
+    console.log(`registry up and locked with the harness token (${workers.length} workers). Address saved to the config.\nIn Colab: 🔑 Secrets → add HARNESS_RELAY with that address (copy it: node colab.mjs relay address | pbcopy), notebook access on.`);
+    return;
+  }
+
   if (cmd === "workers") {
     const { relay } = await loadConfig(); if (!relay) die("no worker registry set: node colab.mjs config set relay <url>");
     const [sub, id] = rest;
@@ -695,6 +714,8 @@ repeat steps 2 and 3.`); return;
       else if (pwRoot) { const st = await new Promise((r) => execFile(process.execPath, [path.join(SCRIPTS, "colab-start.mjs"), "status"], { timeout: 90000 }, (e, out) => r((out || "").trim() || "status check failed"))); if (/^signed in/.test(st)) ok("google auth", st.replace(/\s+/g, " ")); else miss("google auth", st.replace(/\s+/g, " "), "re-export from google.com and `node colab.mjs auth install` (recipes/setup-starter.md)"); }
     }
     else miss("starter", `unknown value "${starter}"`, "node colab.mjs config set starter playwright|chrome");
+    if (cfg.relay) { try { const { workers } = await relayCall(cfg.relay, "/workers"); ok("worker registry", `${workers.filter((w) => w.state === "live").length} live workers (\`workers\` lists them)`); } catch (e) { lines.push(`worker registry: WARN · ${e.message} → node colab.mjs relay setup (recipes/workers.md)`); } }
+    else lines.push("worker registry: none · optional; lets the user start workers by hand and the CLI find them (recipes/workers.md)");
     try { await stat(YT_COOKIES); ok("youtube cookies", "present (optional; `cookies status` for expiry)"); } catch { lines.push("youtube cookies: none · optional, only youtube/pipeline need it (recipes/setup-youtube-cookies.md)"); }
     const cat = await loadCatalog(); lines.push(`catalog: ${cat.length} trained model${cat.length === 1 ? "" : "s"} (\`models\`)`);
     const sessions = await savedSessions(); let live = 0;
