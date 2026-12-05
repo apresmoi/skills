@@ -29,13 +29,17 @@ const USAGE = `colab-harness — use a Colab GPU runtime from here.
   node colab.mjs start [--via playwright|chrome] [--gpu L4] [--headed]
                                              start a runtime with no human: playwright drives a dedicated Google-signed-in
                                              Chrome profile headless; chrome means the agent drives the Claude extension
-  node colab.mjs config [set starter playwright|chrome | set gpu L4 | show]   preferences (~/.colab-harness/config.json)
+  node colab.mjs config [set starter playwright|chrome | set gpu L4 | set relay <url> | show]   preferences (~/.colab-harness/config.json)
   node colab.mjs auth                        the onboarding message: how to export Google cookies for the playwright starter
   node colab.mjs auth install [file]         file the export (default: newest google/colab *cookies*.txt in ~/Downloads)
                                              into ~/.colab-harness/google-cookies.txt and seed the profile; prints counts only
   node colab.mjs auth status | remove        is the profile signed in (account label only) / delete cookies + profile
   node colab.mjs connect [url] [token]       save this session; with no url, finds the runtime the notebook
-                                             published to Hugging Face (<user>/colab-harness-state, private)
+                                             registered in the worker registry (config set relay <url>), or failing
+                                             that published to Hugging Face (<user>/colab-harness-state, private)
+  node colab.mjs workers [--json]            every Colab worker that is up, from the registry: time left, GPU, jobs, address
+  node colab.mjs workers keep <id> [--minutes 120] | workers release <id>
+                                             extend or stop a worker through the registry (applies within ~20 s)
   node colab.mjs sessions                    list saved sessions and whether each still answers
   --session <name>                           act on a named session (default "default"; env COLAB_SESSION)
                                              one runtime per session: e.g. --session train and --session serve
@@ -119,7 +123,19 @@ const ownerInfo = (cwd = process.cwd()) => {
 // repo <user>/colab-harness-state on Hugging Face; a bare `connect` reads it from there.
 const hfLocalToken = async () => process.env.HF_TOKEN?.trim() || (await readFile(path.join(homedir(), ".cache/huggingface/token"), "utf8").catch(() => "")).trim() || null;
 const hfWhoami = async (tok) => fetch("https://huggingface.co/api/whoami-v2", { headers: { authorization: `Bearer ${tok}` } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+const relayCall = async (relay, pathname, method = "GET", body) => {
+  const token = (await readFile(TOKEN_FILE, "utf8")).trim();
+  const r = await fetch(relay.replace(/\/+$/, "") + pathname, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "colab-harness" }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`registry ${r.status}: ${out.error ?? "no answer"}`);
+  return out;
+};
 const discoverRuntimes = async () => {
+  const { relay } = await loadConfig();
+  if (relay) {
+    try { const { workers } = await relayCall(relay, "/workers"); return { repo: "the worker registry", relay, runtimes: workers.filter((w) => w.state === "live").map((w) => ({ ...w, file: w.id })).sort((a, b) => (b.started ?? "").localeCompare(a.started ?? "")) }; }
+    catch (e) { console.error(`worker registry unreachable (${e.message}); trying Hugging Face`); }
+  }
   const tok = await hfLocalToken(); if (!tok) return { error: "no local Hugging Face login (run: hf auth login, or set HF_TOKEN)" };
   const who = await hfWhoami(tok); if (!who?.name) return { error: "local Hugging Face token rejected" };
   const repo = `${who.name}/colab-harness-state`; const hdr = { authorization: `Bearer ${tok}` };
@@ -133,6 +149,7 @@ const discoverRuntimes = async () => {
   return { repo, user: who.name, runtimes: runtimes.sort((a, b) => (b.started ?? "").localeCompare(a.started ?? "")), tok };
 };
 const retireRuntime = async (d, file) => {   // delete a stale record with one commit
+  if (d.relay) { await relayCall(d.relay, `/workers/${file}`, "DELETE").catch(() => null); return; }
   const body = [JSON.stringify({ key: "header", value: { summary: "runtime gone" } }), JSON.stringify({ key: "deletedFile", value: { path: file } })].join("\n");
   await fetch(`https://huggingface.co/api/datasets/${d.repo}/commit/main`, { method: "POST", headers: { authorization: `Bearer ${d.tok}`, "content-type": "application/x-ndjson" }, body }).catch(() => null);
 };
@@ -506,7 +523,7 @@ const main = async () => {
     }
     if (!url) {
       const d = await discoverRuntimes();
-      if (d.error) die(`connect: no URL given and ${d.error}; pass the URL printed by the notebook's cell 4`);
+      if (d.error) die(`connect: no URL given and ${d.error}; pass the address shown in the notebook panel`);
       const taken = new Set((await savedSessions()).filter((s) => s.name !== SESSION_NAME).map((s) => s.url));
       for (const r of d.runtimes) {
         if (taken.has(r.url.replace(/\/+$/, ""))) continue;
@@ -524,6 +541,22 @@ const main = async () => {
     console.log(`connected [${SESSION_NAME}]: ${session.url}\ngpu: ${h.gpu.name ?? h.gpu.error} · drive: ${h.drive_mounted ? "mounted" : "not mounted"} · uptime ${h.uptime_s}s\n${hfLine(h)}`);
     console.log(e.rate === null ? `cost: unknown rate for "${e.gpu}"; set it with: budget rate --gpu "${e.gpu}" --units-per-hour N`
       : `cost: ≈${e.rate} units/h${e.measured ? "" : " (estimated)"} → ${pctOf(e.rate, budget.monthly)} per hour${budget.available !== null ? `; balance ≈${fmtUnits(budget.available - (await spentSince(budget.as_of)))} units` : ""}`);
+    return;
+  }
+
+  if (cmd === "workers") {
+    const { relay } = await loadConfig(); if (!relay) die("no worker registry set: node colab.mjs config set relay <url>");
+    const [sub, id] = rest;
+    if (sub === "keep" || sub === "release") {
+      if (!id) die(`workers ${sub} <id>${sub === "keep" ? " [--minutes 120]" : ""}`);
+      await relayCall(relay, `/workers/${id}/${sub}`, "POST", sub === "keep" ? { minutes: Number(opt.minutes ?? 120) } : {});
+      console.log(`${sub} queued for ${id}; it applies on the worker's next report (within ~20 s)`); return;
+    }
+    const { workers } = await relayCall(relay, "/workers");
+    if ("json" in opt) { console.log(JSON.stringify(workers, null, 2)); return; }
+    if (!workers.length) { console.log("no workers up. Start one: open the notebook in Colab and press play."); return; }
+    const clock = (s) => (s === null ? "?" : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`);
+    for (const w of workers) console.log([w.id.padEnd(18), w.state.padEnd(5), `left ${clock(w.lease_left_s)}`, (w.gpu?.name ?? "-").padEnd(12), `mem ${w.gpu?.memory_used ?? "?"} / ${w.gpu?.memory_total ?? "?"}`, `jobs ${w.jobs?.running ?? 0} running ${w.jobs?.queued ?? 0} queued`, `model ${w.vllm?.model ?? "-"}`, w.pending.length ? `pending ${w.pending.join(",")}` : "", w.url].filter(Boolean).join("  "));
     return;
   }
 
@@ -545,7 +578,7 @@ const main = async () => {
 
   if (cmd === "config") {
     const cfg = await loadConfig(); const [sub, key, value] = rest;
-    if (sub === "set") { if (!["starter", "gpu"].includes(key)) die("config set starter playwright|chrome | config set gpu L4"); if (key === "starter" && !["playwright", "chrome"].includes(value)) die("starter must be playwright or chrome"); cfg[key] = value; await saveConfig(cfg); }
+    if (sub === "set") { if (!["starter", "gpu", "relay"].includes(key)) die("config set starter playwright|chrome | config set gpu L4 | config set relay <url>"); if (key === "relay" && !/^https:\/\//.test(value ?? "")) die("relay must be an https address"); if (key === "starter" && !["playwright", "chrome"].includes(value)) die("starter must be playwright or chrome"); cfg[key] = value; await saveConfig(cfg); }
     console.log(JSON.stringify(cfg, null, 2)); return;
   }
 
