@@ -55,8 +55,13 @@ Needs a Cloudflare account (the free plan is enough) and the harness token
 (`recipes/setup-token.md`). The registry is deployed to the user's own
 account; nothing in this skill names an account or an address.
 
+**Agent rule.** A Cloudflare login can reach accounts that are not the user's
+(a team that invited them). Show the account list and get the user's choice
+before deploying; never pick one silently, even when there is only one.
+
 ```bash
-node colab.mjs relay setup        # deploys relay/, locks it with the harness token, saves the address
+node colab.mjs relay setup                          # lists the Cloudflare accounts this login can reach
+node colab.mjs relay setup --account <id> --yes    # deploys relay/ there, locks it with the harness token, saves the address
 node colab.mjs relay address | pbcopy
 ```
 
