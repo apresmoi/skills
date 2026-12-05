@@ -34,15 +34,23 @@ lease watchdog.
 
 ## One-time setup
 
+Needs a Cloudflare account (the free plan is enough) and the harness token
+(`recipes/setup-token.md`). The registry is deployed to the user's own
+account; nothing in this skill names an account or an address.
+
 ```bash
-cd relay && npx wrangler deploy                       # prints the registry address
-tr -d '\n' < ~/.colab-harness/token | npx wrangler secret put RELAY_TOKEN
-node scripts/colab.mjs config set relay <address>
-node scripts/build-notebook.mjs --personal            # ~/.colab-harness/Colab_Harness.ipynb with the address baked in
+node colab.mjs relay setup        # deploys relay/, locks it with the harness token, saves the address
+node colab.mjs relay address | pbcopy
 ```
 
-Upload that personal notebook to Colab once (File → Upload notebook). The
-committed `Colab_Harness.ipynb` has no address; never commit the personal one.
+**User does this part.** In Colab: 🔑 Secrets → add `HARNESS_RELAY`, paste the
+address, notebook access on. From then on the notebook opened from GitHub
+registers by itself. `node colab.mjs check` shows `worker registry: OK`.
+
+Alternative without the second secret: `node scripts/build-notebook.mjs --personal`
+writes `~/.colab-harness/Colab_Harness.ipynb` with the address baked in; upload
+it to Colab once (File → Upload notebook) and never commit it.
+
 Every registry request needs the harness token; without it the answer is 401.
 Python's default client name is refused by Cloudflare (403), so callers send
 `User-Agent: colab-harness`.

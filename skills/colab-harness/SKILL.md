@@ -32,7 +32,9 @@ back as OK, WARN or MISSING with its fix, then the runtimes that are up or
 published, then the next command. Exit 0: something to use. 1: configured,
 start a runtime. 2: setup incomplete; do the MISSING items in this order:
 `recipes/setup-token.md`, `recipes/setup-hf.md`, `recipes/setup-starter.md`
-(YouTube cookies only when a download is needed). Anything that fails after
+(YouTube cookies only when a download is needed; `recipes/workers.md` for the
+optional worker registry, where the user starts runtimes by hand from a one-form
+notebook and `workers` / `connect` find them). Anything that fails after
 that: `recipes/troubleshooting.md`, indexed by the exact error text.
 
 Why there is a "start the runtime" step at all: Colab has no API to
