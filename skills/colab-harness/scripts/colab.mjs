@@ -37,7 +37,8 @@ const USAGE = `colab-harness — use a Colab GPU runtime from here.
   node colab.mjs connect [url] [token]       save this session; with no url, finds the runtime the notebook
                                              registered in the worker registry (config set relay <url>), or failing
                                              that published to Hugging Face (<user>/colab-harness-state, private)
-  node colab.mjs relay setup | relay address   one time: deploy the worker registry (relay/) to your Cloudflare account,
+  node colab.mjs relay setup [--account ID --yes] | relay address
+                                             one time: list the Cloudflare accounts, then deploy the worker registry (relay/) to the chosen one,
                                              lock it with the harness token, save its address / print the address
   node colab.mjs workers [--json]            every Colab worker that is up, from the registry: time left, GPU, jobs, address
   node colab.mjs workers keep <id> [--minutes 120] | workers release <id>
@@ -552,8 +553,16 @@ const main = async () => {
     if (sub === "address") { if (!cfg.relay) die("no worker registry set: node colab.mjs relay setup"); process.stdout.write(cfg.relay); return; }
     if (sub !== "setup") die("relay setup | relay address");
     const token = (await readFile(TOKEN_FILE, "utf8").catch(() => die("no token yet: node colab.mjs init"))).trim();
-    const wrangler = (args, input) => execFileSync("npx", ["--yes", "wrangler@4", ...args], { cwd: dir, input, stdio: [input ? "pipe" : "ignore", "pipe", "inherit"] }).toString();
-    console.error("deploying the registry to Cloudflare (a browser login opens if wrangler is not signed in)…");
+    const wenv = opt.account ? { ...process.env, CLOUDFLARE_ACCOUNT_ID: String(opt.account) } : process.env;
+    const wrangler = (args, input) => execFileSync("npx", ["--yes", "wrangler@4", ...args], { cwd: dir, env: wenv, input, stdio: [input ? "pipe" : "ignore", "pipe", "inherit"] }).toString();
+    // A login can reach accounts that are not the user's own (a team they were invited to). Never deploy to one unseen.
+    const accounts = [...wrangler(["whoami"]).matchAll(/│\s*(.+?)\s*│\s*([0-9a-f]{32})\s*│/g)].map((m) => ({ name: m[1], id: m[2] }));
+    const target = opt.account ? accounts.find((x) => x.id === String(opt.account)) : accounts.length === 1 ? accounts[0] : null;
+    if (!target || !("yes" in opt)) {
+      console.log(`Cloudflare accounts this login can deploy to:\n${accounts.map((x) => `  ${x.id}  ${x.name}`).join("\n") || "  none (run: npx wrangler login)"}\nShow the user this list, then: node colab.mjs relay setup --account <id> --yes\nNot theirs? Sign in to the right one first: npx wrangler login`);
+      return;
+    }
+    console.error(`deploying the registry to the Cloudflare account "${target.name}"…`);
     const url = wrangler(["deploy"]).match(/https:\/\/[a-z0-9.-]+\.workers\.dev/)?.[0];
     if (!url) die("relay setup: the deploy printed no workers.dev address; run `npx wrangler deploy` in relay/ to see why");
     wrangler(["secret", "put", "RELAY_TOKEN"], token);
