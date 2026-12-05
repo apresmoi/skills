@@ -10,3 +10,6 @@ skills/deep-research/research/
 # colab-harness fetched job outputs
 colab-jobs/
 __pycache__/
+
+# colab-harness registry build state
+skills/colab-harness/relay/.wrangler/

@@ -55,6 +55,7 @@ them. Each task below has one recipe; read only the one you need.
 | Hugging Face token: gated models (Gemma, pyannote) and pushing adapters to private repos | `recipes/setup-hf.md` |
 | YouTube downloads: the cookie file | `recipes/setup-youtube-cookies.md` |
 | Start a session, connect, keep it alive, survive a lost runtime (`--supervise`), release it, run several | `recipes/session.md` |
+| The one-form notebook, the worker registry (Cloudflare), listing, extending and releasing workers | `recipes/workers.md` |
 | Something failed: every error text seen so far, its cause and fix | `recipes/troubleshooting.md` |
 | Transcribe, diarize, download from YouTube, the one-command pipeline | `recipes/transcribe-diarize.md` |
 | Serve a model with vLLM and use it from any OpenAI client | `recipes/vllm.md` |

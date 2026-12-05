@@ -20,7 +20,7 @@ NO RUNTIME:
 
    ```bash
    node colab.mjs connect                # finds the published URL; needs a local HF login (hf auth login)
-   node colab.mjs connect <url>          # fallback: the URL printed by cell 4
+   node colab.mjs connect <url>          # fallback: the address shown in the notebook panel
    node colab.mjs status                 # GPU, jobs, vLLM, lease left
    ```
 
@@ -28,7 +28,7 @@ NO RUNTIME:
    The notebook stays open through transient tunnel failures; six consecutive misses confirm runtime loss.
    `connect` skips runtimes already bound to another session, retires
    published records that no longer answer, and prints the cost rate.
-3. Leave the notebook tab open: its last cell is the lease watchdog, and it
+3. Leave the notebook tab open: its one cell is also the lease watchdog, and it
    also retires the published URL when the runtime goes down.
 
 Observed timings on an L4: allocation 20 to 40 s, pip and cloudflared about
@@ -193,7 +193,7 @@ so the next fresh session starts from the same code.
 
 Cloudflare quick tunnels have no uptime promise. `check` reports the
 session as down and closes its ledger entry. With the chrome starter, rerun
-cell 4 in the notebook for a new URL and `connect` again; jobs and files on
+the notebook cell for a new address and `connect` again; jobs and files on
 the VM survive. With the playwright starter there is no way to rerun a cell
 headless, so `release` (or `scripts/colab-start.mjs stop`) and `start`
 again; anything not fetched or pushed is lost with the VM, which is why

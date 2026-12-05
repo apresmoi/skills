@@ -1,0 +1,9 @@
+{
+  // The worker registry for colab-harness: every Colab runtime reports here, the local CLI lists them.
+  "name": "colab-relay",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-09-15",
+  "durable_objects": { "bindings": [{ "name": "REGISTRY", "class_name": "Registry" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Registry"] }],
+  "observability": { "enabled": true }
+}
