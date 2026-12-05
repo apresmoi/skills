@@ -567,7 +567,10 @@ const main = async () => {
     if (!url) die("relay setup: the deploy printed no workers.dev address; run `npx wrangler deploy` in relay/ to see why");
     wrangler(["secret", "put", "RELAY_TOKEN"], token);
     cfg.relay = url; await saveConfig(cfg);
-    const { workers } = await relayCall(url, "/workers");
+    // A fresh deploy answers 404 or 5xx for a few seconds while it spreads; wait for it instead of failing the setup.
+    let workers = null, last;
+    for (let i = 0; i < 10 && !workers; i++) { try { ({ workers } = await relayCall(url, "/workers")); } catch (e) { last = e; await sleep(3000); } }
+    if (!workers) die(`relay setup: deployed, but the registry does not answer yet (${last.message}); try: node colab.mjs workers`);
     console.log(`registry up and locked with the harness token (${workers.length} workers). Address saved to the config.\nIn Colab: 🔑 Secrets → add HARNESS_RELAY with that address (copy it: node colab.mjs relay address | pbcopy), notebook access on.`);
     return;
   }
