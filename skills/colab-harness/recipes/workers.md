@@ -6,12 +6,29 @@ small Cloudflare Worker (the registry), which is the one fixed address that
 knows what is up.
 
 ```
-user: opens the notebook in Colab, picks a GPU, presses play
-  Colab worker ── every ~20 s: address, GPU, memory, jobs, time left ──▶ registry
-  agent: node colab.mjs workers            # who is up, how long, how busy
-  agent: node colab.mjs connect            # binds the newest live worker
-  agent: node colab.mjs workers keep <id> --minutes 240    # applies within ~20 s
-  agent: node colab.mjs workers release <id>
+     You                     Agent on your machine
+      │                        │                 │
+      │ press play             │ who is up?      │ jobs and data
+      ▼                        ▼ keep, release   │ (direct tunnel)
+┌───────────┐   reports   ┌────────────┐         │
+│   Colab   │ ──────────▶ │  Registry  │         │
+│   worker  │ ◀────────── │ Cloudflare │         │
+│   (GPU)   │   commands  └────────────┘         │
+│           │ ◀──────────────────────────────────┘
+└───────────┘
+      │ models, checkpoints, big datasets
+      ▼
+┌───────────┐
+│  Hugging  │
+│   Face    │
+└───────────┘
+```
+
+```bash
+node colab.mjs workers                              # who is up, how long, how busy
+node colab.mjs connect                              # binds the newest live worker
+node colab.mjs workers keep <id> --minutes 240      # applies within ~20 s
+node colab.mjs workers release <id>
 ```
 
 Jobs and data still go straight to the worker's own tunnel; the registry only

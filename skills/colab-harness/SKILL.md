@@ -47,6 +47,28 @@ Claude in Chrome extension), and the notebook publishes the address to
 Never ask the user for a URL. Ask once which starter they prefer if none is
 set; accept "this one in chrome" / "this one in playwright" as `--via`.
 
+With the optional worker registry the user starts runtimes by hand from a
+one-form notebook and the agent only finds and uses them (`recipes/workers.md`):
+
+```
+     You                     Agent on your machine
+      │                        │                 │
+      │ press play             │ who is up?      │ jobs and data
+      ▼                        ▼ keep, release   │ (direct tunnel)
+┌───────────┐   reports   ┌────────────┐         │
+│   Colab   │ ──────────▶ │  Registry  │         │
+│   worker  │ ◀────────── │ Cloudflare │         │
+│   (GPU)   │   commands  └────────────┘         │
+│           │ ◀──────────────────────────────────┘
+└───────────┘
+      │ models, checkpoints, big datasets
+      ▼
+┌───────────┐
+│  Hugging  │
+│   Face    │
+└───────────┘
+```
+
 All commands live in `scripts/colab.mjs`; `node colab.mjs --help` lists
 them. Each task below has one recipe; read only the one you need.
 
