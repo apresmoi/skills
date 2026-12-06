@@ -51,15 +51,15 @@
   .ask button { display: block; width: 100%; padding: 1px 0; }
   .ask button::before { content: "› "; color: var(--waiting); }
   .ask button:hover { background: var(--soft); }
-  .kpis { display: flex; flex-wrap: wrap; gap: 8px 44px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-  .kpi { display: flex; flex-direction: column; line-height: 1.5; }
-  .kpi small { font-size: 11px; color: var(--mute); }
-  .kpi .sub { color: var(--mute); }
+  .chips .spent { margin-left: auto; font-size: 11.5px; white-space: nowrap; }
+  .chips .spent:hover { color: var(--ink); }
+  .logo { display: inline-block; width: 1.15em; height: 1.15em; margin-right: 0.7ch; vertical-align: -0.2em; text-align: center; }
+  @media (prefers-color-scheme: light) { .logo.openai { filter: invert(1); } }
   .who { color: var(--ink); }
 
   nav { display: flex; align-items: stretch; }
   button { all: unset; cursor: pointer; }
-  nav button { padding: 6px 18px; color: var(--mute); }
+  nav button { padding: 6px 18px; color: var(--mute); white-space: nowrap; }
   nav button.on { color: var(--ink); background: linear-gradient(var(--bg), var(--well)); }
   nav input {
     all: unset; margin-left: auto; width: 26ch; max-width: 50%; padding: 4px 0; color: var(--ink);
@@ -67,7 +67,7 @@
   nav input::placeholder { color: var(--mute); }
   #view {
     flex: 1; min-height: 0; overflow: auto; padding: 12px 20px 20px; background: var(--well);
-    box-shadow: inset 0 0 22px 4px var(--shade); scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+    box-shadow: inset 0 0 22px 4px var(--shade); overflow-x: hidden; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
   }
 
   .dot { flex: none; width: 2ch; color: var(--tone); }
@@ -112,8 +112,8 @@
   .row + .detail { margin-left: 21ch; }
   .row .title { color: var(--ink); }
   .empty { color: var(--mute); padding: 6px 0; }
-  .sheet { display: grid; grid-template-columns: 1fr repeat(5, minmax(9ch, auto)); gap: 0 3ch; margin-bottom: 22px; }
-  .sheet.three { grid-template-columns: 1fr repeat(2, minmax(9ch, auto)); margin-top: 22px; }
+  .sheet { display: grid; grid-template-columns: minmax(0, 1fr) repeat(5, minmax(7ch, auto)); gap: 0 2.5ch; margin-bottom: 22px; }
+  .sheet.three { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(7ch, auto)); margin-top: 22px; }
   .sheet .head { color: var(--mute); font-size: 11.5px; padding-bottom: 4px; }
   .sheet .num { text-align: right; font-variant-numeric: tabular-nums; }
   .sheet > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -140,10 +140,11 @@ const ORDER = ["working", "next", "paused", "stopped", "planned", "dropped", "do
 const LOUD = new Set(["working", "next"]);
 const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "model", "pr"];
 const PROVIDERS = [
-  ["claude", "✳", /claude|anthropic|opus|sonnet|haiku/],
-  ["openai", "◎", /openai|chatgpt|gpt|codex/],
-  ["gemini", "✦", /gemini|google|antigravity/],
-  ["grok", "⊘", /grok|xai/],
+  ["claude", /claude|anthropic|opus|sonnet|haiku/],
+  ["openai", /openai|chatgpt|gpt|codex/],
+  ["gemini", /gemini|google|antigravity/],
+  ["grok", /grok|xai/],
+  ["deepseek", /deepseek/],
 ];
 const REFRESH_MS = 3000;
 const STALE_MS = 15000;
@@ -197,15 +198,20 @@ function provider(model) {
   if (!model) return "unassigned";
   const name = model.toLowerCase();
   if (name.includes(":")) return name.split(":")[0];
-  return (PROVIDERS.find(([, , pattern]) => pattern.test(name)) || ["other"])[0];
+  return (PROVIDERS.find(([, pattern]) => pattern.test(name)) || ["other"])[0];
 }
 
+// A provider's logo when there is one, a plain diamond otherwise.
 function mark(name) {
-  return (PROVIDERS.find(([known]) => known === name) || [, "◇"])[1];
+  if (!PROVIDERS.some(([known]) => known === name)) return el("span", "logo", "◇");
+  const image = el("img", `logo ${name}`);
+  image.src = `icons/${name}.svg`;
+  image.alt = name;
+  return image;
 }
 
 function badge(model) {
-  return el("span", "who", `${mark(provider(model))} ${model.split(":").pop()}`);
+  return el("span", "who", mark(provider(model)), model.split(":").pop());
 }
 
 function link(pr) {
@@ -412,13 +418,9 @@ function render() {
   const fresh = (rows) => rows.reduce((sum, row) => sum + row.input + row.output, 0);
   const cached = (rows) => rows.reduce((sum, row) => sum + row.cached, 0);
   const helpers = sessions.filter((row) => row.kind === "subagent");
-  const kpi = (label, value, sub) => el("div", "kpi", el("small", "", label), el("span", "", value), sub ? el("span", "sub", sub) : null);
-  const kpis = el("div", "kpis",
-    kpi("agent tokens", count(fresh(sessions)), `+ ${count(cached(sessions))} cached`),
-    kpi("in subagents", count(fresh(helpers)), fresh(sessions) ? `${Math.round((fresh(helpers) / fresh(sessions)) * 100)}% of agent tokens` : null),
-    kpi("task tokens", count(reported), "reported by tasks"),
-    kpi("time worked", span(worked)),
-    ...limits.map((limit) => kpi(`${limit.tool} limit`, `${limit.used}%`, `of ${span(limit.minutes * 60000)} window`)));
+  const cost = el("button", "spent", `${count(fresh(sessions))} agent tok · ${count(reported)} task tok · ${span(worked)} worked`);
+  cost.onclick = () => { ui.tab = "spending"; render(); };
+  chips.append(cost);
   document.getElementById("summary").replaceChildren(
     el("div", "top", el("h1", "", data.name),
       el("div", "stack", ...["done", "working", "next"].map((status) => {
@@ -428,7 +430,7 @@ function render() {
         return part;
       })),
       el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
-    ask, chips, kpis);
+    ask, chips);
   stamp();
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
@@ -469,7 +471,7 @@ function render() {
         cell(count(task.tokens), "num"), cell(`${Math.round((task.tokens / reported) * 100)}%`, "num"));
     }
     for (const [who, tokens] of Object.entries(spend)) {
-      tasksSheet.append(cell(`${mark(who)} ${who}`, "mute"), cell(count(tokens), "num"),
+      tasksSheet.append(el("span", "mute", mark(who), who), cell(count(tokens), "num"),
         cell(budgets[who] ? `${((tokens / budgets[who]) * 100).toFixed(1)}% of ${count(budgets[who])}` : "", "num"));
     }
     const notes = limits.map((limit) => el("div", "mute",
