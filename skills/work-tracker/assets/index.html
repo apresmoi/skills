@@ -105,11 +105,14 @@
   .detail .desc { margin-bottom: 4px; }
   .kv { display: grid; grid-template-columns: 10ch 1fr; color: var(--mute); }
   .kv span:nth-child(even) { color: var(--ink); overflow-wrap: anywhere; }
-  .row { display: grid; grid-template-columns: 19ch 2ch 1fr; align-items: baseline; }
+  .row { display: grid; grid-template-columns: 19ch 2ch 1fr auto; align-items: baseline; cursor: pointer; }
+  .row:hover { background: var(--soft); }
   .row time, .row .line { color: var(--mute); }
+  .row .line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row + .detail { margin-left: 21ch; }
   .row .title { color: var(--ink); }
   .empty { color: var(--mute); padding: 6px 0; }
-  @media (max-width: 560px) { .row { grid-template-columns: 2ch 1fr; } .row time, .note { display: none; } }
+  @media (max-width: 560px) { .row { grid-template-columns: 2ch 1fr auto; } .row time, .note { display: none; } .row + .detail { margin-left: 2ch; } }
 </style>
 </head>
 <body>
@@ -139,7 +142,7 @@ const PROVIDERS = [
 const REFRESH_MS = 3000;
 const STALE_MS = 15000;
 const FOLD_FROM = 2;
-const ui = { tab: "tree", query: "", runs: new Set(), tasks: new Set() };
+const ui = { tab: "tree", query: "", runs: new Set(), tasks: new Set(), events: new Set() };
 let data = null;
 let read = 0;
 
@@ -365,7 +368,6 @@ function story(event, known) {
   }
   if (event.progress != null) parts.push(`${event.progress}%`);
   if (event.agent) parts.push(`by ${event.agent}`);
-  if (event.tokens) parts.push(`${count(event.tokens)} tok`);
   return parts.join(", ");
 }
 
@@ -424,14 +426,28 @@ function render() {
     return;
   }
   const known = new Set();
-  const rows = data.events.map((event) => {
+  const rows = data.events.flatMap((event, index) => {
     const task = tasks.get(event.id);
     const text = story(event, known);
-    const found = !ui.query || [task?.title, event.id, event.note, text].join(" ").toLowerCase().includes(ui.query);
-    return found && el("div", "row", el("time", "", when(event.ts)), event.status ? dot(event.status) : el("span"),
+    if (ui.query && ![task?.title, event.id, event.note, text].join(" ").toLowerCase().includes(ui.query)) return [];
+    const model = event.model || task?.model;
+    const meta = el("span", "meta");
+    [model && badge(model), event.tokens && `${count(event.tokens)} tok`].filter(Boolean)
+      .forEach((fact, place) => meta.append(place ? " · " : "", fact));
+    const row = el("div", "row", el("time", "", when(event.ts)), event.status ? dot(event.status) : el("span"),
       el("div", "line", task ? el("span", "title", task.title) : null, task ? " " : null, text,
-        event.note ? el("span", "note", event.note) : null));
-  }).filter(Boolean).reverse();
+        event.note ? el("span", "note", event.note) : null), meta);
+    row.onclick = () => toggle(ui.events, index);
+    if (!ui.events.has(index)) return [[row]];
+    const path = [];
+    for (let each = task; each; each = tasks.get(each.parent)) path.unshift(each.title);
+    const box = el("div", "detail", path.length > 1 ? el("div", "mute", path.join(" › ")) : null,
+      event.note ? el("div", "desc", event.note) : null);
+    const facts = [["task", task?.desc], ["id", event.id], ["model", model && badge(model)], ["agent", event.agent || task?.agent],
+      ["tokens", event.tokens ? `${count(event.tokens)} in this step, ${count(cost(task))} for the task` : null]];
+    for (const [key, value] of facts) if (value) box.append(el("div", "kv", el("span", "", key), el("span", "", value)));
+    return [[row, box]];
+  }).reverse().flat();
   view.replaceChildren(...(rows.length ? rows : [el("div", "empty", "nothing matches")]));
 }
 
