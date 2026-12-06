@@ -25,18 +25,22 @@
   }
   main { max-width: 1040px; margin: 0 auto; }
   h1 { font-size: 13px; font-weight: 600; margin: 0; }
-  header { border: 1px solid var(--line); padding: 18px 20px; margin-bottom: 24px; }
-  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  header { margin-bottom: 26px; }
+  .top { display: flex; align-items: center; gap: 20px; }
+  .top .stack { flex: 1; display: flex; height: 3px; background: var(--line); }
+  .stack i { display: block; height: 100%; background: var(--tone); transition: width 0.4s; }
+  .stack .working { background: repeating-linear-gradient(90deg, var(--tone) 0 3px, transparent 3px 6px); }
   .top .percent { font-weight: 600; white-space: nowrap; }
-  .chips .fresh { margin-left: auto; white-space: nowrap; }
-  .fresh::before { content: "● "; color: var(--done); }
+  .fresh { color: var(--mute); font-size: 11.5px; margin-bottom: 10px; }
+  .fresh::before { content: "● "; color: var(--done); animation: breathe 2.4s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: 0.25; } }
+  @media (prefers-reduced-motion: reduce) { .fresh::before { animation: none; } }
   .fresh.stale { color: var(--waiting); }
   .fresh.stale::before { color: var(--waiting); }
   .mute { color: var(--mute); }
   .bar { height: 1px; background: var(--line); }
   .bar i { display: block; height: 1px; background: var(--done); box-shadow: 0 0 0 0.5px var(--done); transition: width 0.4s; }
-  .overall { margin: 14px 0 12px; }
-  .chips { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; color: var(--mute); }
+  .chips { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; color: var(--mute); }
   .chips span { font-size: 11.5px; }
   .chips b { font-weight: 400; }
   .chips .loud { font-size: 13px; color: var(--ink); }
@@ -106,6 +110,7 @@
 </head>
 <body>
 <main>
+  <div id="fresh" class="fresh"></div>
   <header id="summary"></header>
   <nav>
     <button data-tab="tree">work tree</button>
@@ -374,10 +379,7 @@ function render() {
     chip.dataset.mark = GLYPH[status];
     return chip;
   }));
-  const fresh = el("span", "fresh");
-  fresh.id = "fresh";
-  fresh.title = last ? `last change ${when(last.ts)}` : "";
-  chips.append(fresh);
+  document.getElementById("fresh").title = last ? `last change ${when(last.ts)}` : "";
   const asks = by("waiting");
   document.title = `${asks.length ? `(${asks.length}) ` : ""}${data.name} tracker`;
   const ask = asks.length ? el("div", "ask", el("div", "head", `${GLYPH.waiting} ${asks.length} waiting on you`),
@@ -400,8 +402,14 @@ function render() {
       budgets[who] ? `${((tokens / budgets[who]) * 100).toFixed(1)}% of ${count(budgets[who])}` : `${Math.round((tokens / total) * 100)}% of spend`)));
   document.getElementById("summary").replaceChildren(
     el("div", "top", el("h1", "", data.name),
+      el("div", "stack", ...["done", "working", "next"].map((status) => {
+        const part = tone(el("i", status), status);
+        part.style.width = `${live.length ? (live.filter((task) => task.status === status).length / live.length) * 100 : 0}%`;
+        part.title = status;
+        return part;
+      })),
       el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
-    ask, el("div", "overall", bar(live.length ? done / live.length : 0)), chips, kpis);
+    ask, chips, kpis);
   stamp();
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
