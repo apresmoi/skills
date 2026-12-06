@@ -61,6 +61,7 @@ export function hubVersion(skillDir) {
     path.join(skillDir, "scripts", "hub.mjs"),
     path.join(skillDir, "scripts", "store.mjs"),
     path.join(skillDir, "scripts", "usage.mjs"),
+    path.join(skillDir, "scripts", "arch.mjs"),
     path.join(skillDir, "assets", "index.html"),
   ];
   for (const file of files) {
@@ -552,10 +553,42 @@ export function recordAction(tracker, action, { env = process.env, cache = null,
   const { type, id, text, until } = action;
   const store = cache ?? new RepoCache(tracker);
   store.sync();
-  const item = store.tasks.get(id);
-  if (!item) refuse(`unknown item \`${id}\``);
   const noteText = typeof text === "string" && text.trim() ? text.trim() : "";
   const actionId = `act-${crypto.randomBytes(4).toString("hex")}`;
+
+  // Architecture actions can target a code module, cycle, or boundary edge without an existing task id.
+  if (type === "arch" || type === "arch-wish") {
+    const target = typeof action.target === "string" && action.target.trim() ? action.target.trim() : "";
+    const detailText = noteText || target;
+    if (!detailText) refuse("missing architecture target or note");
+    if (type === "arch-wish") {
+      const slug = `arch-${target.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || actionId.slice(4)}`;
+      let wishId = slug;
+      for (let i = 2; store.tasks.has(wishId); i++) wishId = `${slug}-${i}`;
+      const title = action.title ? String(action.title).trim() : `Refactor ${target || "architecture issue"}`;
+      const summary = `action arch-wish ${wishId}: ${title}${noteText ? ` -> ${noteText}` : ""}`;
+      appendRawEvent(tracker, {
+        id: wishId, title, kind: "wish", status: "idea", tag: "arch",
+        desc: noteText || target, note: "Added from Architecture tab",
+        actionId, steer: { type, target, ...(noteText ? { text: noteText } : {}) }, summary,
+      }, env);
+      writeOfflineSnapshot(tracker, { env, cache, hub });
+      return { actionIds: [actionId], lines: [summary] };
+    }
+    const mode = action.mode === "discuss" ? "discuss" : "fix";
+    const summary = `action arch-${mode}: ${target ? `${target} -> ` : ""}${noteText || "inspect and clean up this dependency"}`;
+    appendRawEvent(tracker, {
+      actionId,
+      steer: { type: `arch-${mode}`, target, text: noteText || undefined },
+      note: summary,
+      summary,
+    }, env);
+    writeOfflineSnapshot(tracker, { env, cache, hub });
+    return { actionIds: [actionId], lines: [summary] };
+  }
+
+  const item = store.tasks.get(id);
+  if (!item) refuse(`unknown item \`${id}\``);
   const base = {
     id,
     actionId,
@@ -590,6 +623,12 @@ export function recordAction(tracker, action, { env = process.env, cache = null,
     if (item.kind !== "wish") refuse(`\`${id}\` is a task, not a wish; use \`set ${id} dropped\``);
     summary = `action prune ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`;
     patch = { status: "pruned", note: noteText || "Pruned from tracker" };
+  } else if (type === "discuss") {
+    // Route to whichever active agent session wakes next, not an old session that logged the wish.
+    base.targetThread = undefined;
+    const lead = item.desc ? ` (${item.desc.split("\n")[0].trim()})` : "";
+    summary = `action discuss ${id}: ${item.title}${lead} -> owner wants to discuss this ${item.kind === "wish" ? "wishlist idea" : "item"}${noteText ? `: ${noteText}` : " (share tradeoffs, rough effort, and a recommendation)"}`;
+    patch = { note: noteText ? `Discuss: ${noteText}` : "Requested discussion from tracker" };
   } else if (type === "nudge") {
     if (!noteText) refuse("empty steer message");
     summary = `action steer ${id}: ${item.title} -> ${noteText}`;

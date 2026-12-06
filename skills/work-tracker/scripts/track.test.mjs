@@ -5,6 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import {
+  fromDepcruise,
+  projectArch,
+  scanRepoArch,
+} from "./arch.mjs";
+import {
   RepoCache,
   readEventsPage,
   registerRepo,
@@ -312,6 +317,12 @@ test("project about and wishlist ideas stay separate until promoted or pruned", 
   assert.match(show(tracker), /✦ infill: Honeycomb infill for 3D pen \[blueprint\]/);
   prune(tracker, "voice", { note: "too noisy" }, env);
   assert.equal(fold(read(tracker)).get("voice").status, "pruned");
+  // Discussing a wish from any later session routes untargeted so the active agent picks it up without promoting the wish.
+  const discussLines = applyAction(tracker, { type: "discuss", id: "infill", text: "could we do hexagons?" }, env);
+  assert.match(discussLines[0], /action discuss infill: Honeycomb infill for 3D pen \(Fill flat pieces with a grid\.\)/);
+  assert.match(discussLines[0], /could we do hexagons\?/);
+  assert.equal(fold(read(tracker)).get("infill").kind, "wish");
+  assert.equal(drain(tracker, { thread: "different-later-thread", env }).length, 1);
   promote(tracker, "infill", { status: "next", note: "picked for next sprint" }, env);
   tasks = fold(read(tracker));
   assert.equal(tasks.get("infill").kind, "task");
@@ -596,6 +607,56 @@ test("global hooks install cleanly across Claude, Codex, Grok, and AGY and respe
   assert.deepEqual(JSON.parse(runHook(["--agent", "agy"], root, { cwd: root, conversationId: "c-agy", hookEventName: "PreInvocation" })), {});
 });
 
+test("polyglot architecture scanner detects JS/Python/Rust imports, cycles, boundary rules, depcruise JSON, and live agent overlay", async () => {
+  // Build a polyglot mini-repo with JS/TS cycle + core->ui boundary violation + Python + Rust imports.
+  const write = (rel, content) => {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  };
+  write("src/core/engine.ts", 'import { helper } from "./helper.js";\nimport { panel } from "../ui/panel.js";\nexport const engine = helper + panel;\n');
+  write("src/core/helper.ts", 'import { engine } from "./engine.js";\nexport const helper = engine;\n');
+  write("src/ui/panel.ts", "export const panel = 1;\n");
+  write("py/pkg/__init__.py", "from .worker import run\n");
+  write("py/pkg/worker.py", "def run():\n    return 1\n");
+  write("crates/sim/src/lib.rs", "mod grid;\npub fn step() { grid::tick(); }\n");
+  write("crates/sim/src/grid.rs", "pub fn tick() {}\n");
+
+  const scan = scanRepoArch(tracker, {
+    heartbeats: [{ agent: "claude", thread: "t1", file: path.join(root, "src/core/engine.ts"), at: new Date().toISOString() }],
+  });
+  assert.equal(scan.totalFiles, 7);
+  assert.ok(scan.totalEdges >= 5, `expected >=5 polyglot edges, got ${scan.totalEdges}`);
+  assert.equal(scan.fileCycles.length, 1);
+  assert.deepEqual([...scan.fileCycles[0]].sort(), ["src/core/engine.ts", "src/core/helper.ts"]);
+
+  const sub = projectArch(scan, { level: "subsystems" });
+  const coreNode = sub.nodes.find((n) => n.id === "src/core");
+  assert.ok(coreNode, "expected src/core subsystem node");
+  assert.deepEqual(coreNode.agents, ["claude"]);
+  assert.ok(sub.violations.some((v) => v.rule === "core-isolation" && v.from === "src/core" && v.to === "src/ui"));
+  assert.ok(sub.tree.length >= 3, "expected hierarchical code tree");
+
+  // dependency-cruiser JSON adapter
+  const converted = fromDepcruise({
+    modules: [
+      { source: "src/a.js", dependencies: [{ resolved: "src/b.js", rules: [{ name: "no-b", severity: "error", comment: "forbidden" }] }] },
+      { source: "src/b.js", dependencies: [{ resolved: "node:fs", coreModule: true }] },
+    ],
+  });
+  assert.equal(converted.edges.length, 1);
+  assert.equal(converted.violations.length, 1);
+  assert.equal(converted.violations[0].rule, "no-b");
+
+  // Architecture click actions queue untargeted fixes and arch wishlist items cleanly.
+  const fixLines = applyAction(tracker, { type: "arch", mode: "fix", target: "src/core", text: "break cycle engine <-> helper" }, env);
+  assert.match(fixLines[0], /action arch-fix: src\/core -> break cycle/);
+  const wishLines = applyAction(tracker, { type: "arch-wish", target: "src/core", title: "Decouple core", text: "remove ui import" }, env);
+  assert.match(wishLines[0], /action arch-wish/);
+  assert.equal(fold(read(tracker)).get("arch-src-core").kind, "wish");
+  assert.equal(drain(tracker, { thread: "any-agent", env }).length, 2);
+});
+
 test("tracker page script parses cleanly and all skill files contain zero em dashes", () => {
   const skillDir = path.resolve(path.dirname(TRACK_BIN), "..");
   const html = fs.readFileSync(path.join(skillDir, "assets", "index.html"), "utf8");
@@ -606,6 +667,7 @@ test("tracker page script parses cleanly and all skill files contain zero em das
   const files = [
     path.join(skillDir, "SKILL.md"),
     path.join(skillDir, "assets", "index.html"),
+    path.join(skillDir, "scripts", "arch.mjs"),
     path.join(skillDir, "scripts", "store.mjs"),
     path.join(skillDir, "scripts", "hub.mjs"),
     path.join(skillDir, "scripts", "track.mjs"),
