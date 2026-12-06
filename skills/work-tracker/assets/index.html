@@ -112,6 +112,11 @@
   .row + .detail { margin-left: 21ch; }
   .row .title { color: var(--ink); }
   .empty { color: var(--mute); padding: 6px 0; }
+  .sheet { display: grid; grid-template-columns: 1fr repeat(5, minmax(9ch, auto)); gap: 0 3ch; margin-bottom: 22px; }
+  .sheet.three { grid-template-columns: 1fr repeat(2, minmax(9ch, auto)); margin-top: 22px; }
+  .sheet .head { color: var(--mute); font-size: 11.5px; padding-bottom: 4px; }
+  .sheet .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .sheet > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   @media (max-width: 560px) { .row { grid-template-columns: 2ch 1fr auto; } .row time, .note { display: none; } .row + .detail { margin-left: 2ch; } }
 </style>
 </head>
@@ -122,6 +127,7 @@
   <nav>
     <button data-tab="tree">work tree</button>
     <button data-tab="history">history</button>
+    <button data-tab="spending">spending</button>
     <input id="search" type="search" placeholder="/ search" autocomplete="off" spellcheck="false">
   </nav>
   <div id="view"></div>
@@ -399,13 +405,20 @@ function render() {
       };
       return line;
     })) : null;
-  const total = Object.values(spend).reduce((sum, tokens) => sum + tokens, 0);
+  const reported = Object.values(spend).reduce((sum, tokens) => sum + tokens, 0);
   const worked = all.reduce((sum, task) => sum + (task.kids.length ? 0 : elapsed(task) || 0), 0);
+  const sessions = window.TRACKER_USAGE?.rows ?? [];
+  const limits = window.TRACKER_USAGE?.limits ?? [];
+  const fresh = (rows) => rows.reduce((sum, row) => sum + row.input + row.output, 0);
+  const cached = (rows) => rows.reduce((sum, row) => sum + row.cached, 0);
+  const helpers = sessions.filter((row) => row.kind === "subagent");
   const kpi = (label, value, sub) => el("div", "kpi", el("small", "", label), el("span", "", value), sub ? el("span", "sub", sub) : null);
-  const kpis = el("div", "kpis", kpi("tokens", count(total)), kpi("time worked", span(worked)),
-    ...Object.entries(spend).sort((a, b) => b[1] - a[1]).map(([who, tokens]) => kpi(
-      `${mark(who)} ${who}`, count(tokens),
-      budgets[who] ? `${((tokens / budgets[who]) * 100).toFixed(1)}% of ${count(budgets[who])}` : `${Math.round((tokens / total) * 100)}% of spend`)));
+  const kpis = el("div", "kpis",
+    kpi("agent tokens", count(fresh(sessions)), `+ ${count(cached(sessions))} cached`),
+    kpi("in subagents", count(fresh(helpers)), fresh(sessions) ? `${Math.round((fresh(helpers) / fresh(sessions)) * 100)}% of agent tokens` : null),
+    kpi("task tokens", count(reported), "reported by tasks"),
+    kpi("time worked", span(worked)),
+    ...limits.map((limit) => kpi(`${limit.tool} limit`, `${limit.used}%`, `of ${span(limit.minutes * 60000)} window`)));
   document.getElementById("summary").replaceChildren(
     el("div", "top", el("h1", "", data.name),
       el("div", "stack", ...["done", "working", "next"].map((status) => {
@@ -423,6 +436,46 @@ function render() {
   if (ui.tab === "tree") {
     const items = list(roots, "");
     view.replaceChildren(items.length ? el("ul", "roots", ...items) : el("div", "empty", "nothing matches"));
+    return;
+  }
+  if (ui.tab === "spending") {
+    const cell = (text, name = "") => el("span", name, text);
+    const sheet = (heads) => el("div", "sheet", ...heads.map((head, place) => cell(head, place ? "num head" : "head")));
+    const agents = sheet(["agent sessions", "fresh in", "cached in", "out", "replies", "sessions"]);
+    const groups = new Map();
+    for (const row of sessions) {
+      const key = `${row.model} ${row.kind}`;
+      if (!groups.has(key)) groups.set(key, { ...row, input: 0, cached: 0, output: 0, turns: 0, ids: new Set() });
+      const group = groups.get(key);
+      for (const field of ["input", "cached", "output", "turns"]) group[field] += row[field];
+      group.ids.add(row.session);
+    }
+    const line = (label, row, ids) => agents.append(label, cell(count(row.input), "num"), cell(count(row.cached), "num"),
+      cell(count(row.output), "num"), cell(row.turns ? String(row.turns) : "", "num"), cell(String(ids), "num"));
+    for (const group of [...groups.values()].sort((a, b) => b.input + b.output - a.input - a.output)) {
+      line(el("span", "", badge(group.model), el("span", "note", `${group.kind === "main" ? "main chat" : "subagents"} · ${group.tool}`)), group, group.ids.size);
+    }
+    const sum = (field) => sessions.reduce((all, row) => all + row[field], 0);
+    if (sessions.length) {
+      line(cell("total", "mute"), { input: sum("input"), cached: sum("cached"), output: sum("output"), turns: sum("turns") },
+        new Set(sessions.map((row) => row.session)).size);
+    } else {
+      agents.append(cell("no agent sessions found for this project yet", "mute"));
+    }
+    const tasksSheet = sheet(["reported by tasks", "tokens", "share"]);
+    tasksSheet.classList.add("three");
+    for (const task of all.filter((each) => each.tokens).sort((a, b) => b.tokens - a.tokens)) {
+      tasksSheet.append(el("span", "", cell(task.title), task.model ? el("span", "note", badge(task.model)) : null),
+        cell(count(task.tokens), "num"), cell(`${Math.round((task.tokens / reported) * 100)}%`, "num"));
+    }
+    for (const [who, tokens] of Object.entries(spend)) {
+      tasksSheet.append(cell(`${mark(who)} ${who}`, "mute"), cell(count(tokens), "num"),
+        cell(budgets[who] ? `${((tokens / budgets[who]) * 100).toFixed(1)}% of ${count(budgets[who])}` : "", "num"));
+    }
+    const notes = limits.map((limit) => el("div", "mute",
+      `${limit.tool}: ${limit.used}% of the ${span(limit.minutes * 60000)} limit used, as last reported by the tool`));
+    view.replaceChildren(agents, ...notes, tasksSheet,
+      el("div", "mute", "fresh in = new input and cache writes · cached in = cheap re-reads of earlier context · counted from the agents' own session logs"));
     return;
   }
   const known = new Set();
@@ -478,17 +531,21 @@ function stamp() {
 }
 setInterval(stamp, 1000);
 
-function refresh() {
+function load(file, then) {
   const tag = document.createElement("script");
-  tag.src = `events.js?t=${Date.now()}`;
-  tag.onload = () => {
-    tag.remove();
+  tag.src = `${file}?t=${Date.now()}`;
+  tag.onload = () => { tag.remove(); then(); };
+  tag.onerror = () => tag.remove();
+  document.head.append(tag);
+}
+
+function refresh() {
+  load("usage.js", () => {});
+  load("events.js", () => {
     data = window.TRACKER;
     read = Date.now();
     if (!window.getSelection().toString()) render();
-  };
-  tag.onerror = () => tag.remove();
-  document.head.append(tag);
+  });
 }
 refresh();
 setInterval(refresh, REFRESH_MS);

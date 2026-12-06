@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { collect } from "./usage.mjs";
 
 export const GLYPH = {
   planned: "·", next: "→", working: "▶", paused: "⏸",
@@ -49,6 +50,17 @@ function publish(tracker, events) {
   const draft = path.join(tracker, "events.js.tmp");
   fs.writeFileSync(draft, `window.TRACKER = ${JSON.stringify({ name, events })};\n`);
   fs.renameSync(draft, path.join(tracker, "events.js"));
+  if (events.length) usage(tracker, events);
+}
+
+// Agent session tokens, counted since the tracker started. Never blocks recording an event.
+export function usage(tracker, events = read(tracker), home) {
+  try {
+    return collect(tracker, new Date(events[0].ts), home);
+  } catch (error) {
+    console.error(`track: could not read agent usage (${error.message})`);
+    return null;
+  }
 }
 
 function append(tracker, fields) {
@@ -133,6 +145,7 @@ const USAGE = `usage:
   track.mjs set ID STATUS [options]            change a task's status
   track.mjs note ID "TEXT" [options]           add a note to a task
   track.mjs budget PROVIDER TOKENS             token budget, for the percent used
+  track.mjs usage                              recount agent session tokens for the page
   track.mjs show                               print the task tree
 options: --note TEXT --desc TEXT --agent NAME --model NAME --tokens N --pr URL --progress 0-100
 statuses: ${Object.keys(GLYPH).join(" ")}`;
@@ -166,6 +179,11 @@ function main() {
     change(tracker, rest[0], { ...extra, note: rest[1] });
   } else if (command === "budget" && rest.length === 2) {
     budget(tracker, rest[0], tokens(rest[1]));
+  } else if (command === "usage") {
+    const rows = usage(tracker)?.rows ?? [];
+    const sum = (kind) => rows.filter((row) => row.kind === kind).reduce((all, row) => all + row.input + row.output, 0);
+    console.log(`agent sessions: ${rows.length} rows, main ${sum("main")} tokens, subagents ${sum("subagent")} tokens (cached reads not included)`);
+    return;
   } else if (command !== "show") {
     refuse(USAGE);
   }
