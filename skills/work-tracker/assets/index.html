@@ -1570,22 +1570,22 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 5px;
     margin-bottom: 8px;
   }
   .arch-seg {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 1px;
     padding: 2px;
     border-radius: var(--radius-sm);
     background: var(--surface);
     border: 1px solid var(--border);
   }
   .arch-seg button {
-    padding: 3px 8px;
+    padding: 3px 6.5px;
     border-radius: 4px;
-    font-size: 11px;
+    font-size: 10.8px;
     font-weight: 500;
     color: var(--mute);
   }
@@ -2069,7 +2069,7 @@ const ui = {
   said: "", toast: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
-  archSub: "graph", archLevel: "files", archDim: "2d", archEdges: "all", archSpin: false,
+  archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", archEdges: "all", archSpin: false,
   archScope: "", archPick: null, archClusterFilter: "", archDirs: new Set(), archLoading: false, archNoteTarget: null,
 };
 try { ui.skin = localStorage.getItem(SKIN_KEY) || "auto"; } catch {}
@@ -3012,7 +3012,7 @@ function clip(text, max) {
 
 async function fetchArch({ refresh = false } = {}) {
   if (!hubConnected || !hubConfig || !activeSlug) return;
-  const key = `${activeSlug}|${ui.archLevel}|${ui.archScope}`;
+  const key = `${activeSlug}|${ui.archLevel}|${ui.archScope}|${ui.archWindow}`;
   if (!refresh && archData && archKey === key) return;
   ui.archLoading = true;
   render();
@@ -3020,6 +3020,7 @@ async function fetchArch({ refresh = false } = {}) {
     const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/arch`, {
       level: ui.archLevel,
       scope: ui.archScope,
+      window: String(ui.archWindow),
       refresh: refresh ? "1" : "",
     }), { headers: hubHeaders(), signal: AbortSignal.timeout(12000) });
     if (res.ok) {
@@ -3033,6 +3034,49 @@ async function fetchArch({ refresh = false } = {}) {
 
 const CLUSTER_COLORS_DARK = ["#51a2ff", "#a78bfa", "#4cc38a", "#ffb900", "#f472b6", "#2dd4bf", "#fb923c", "#60a5fa", "#c084fc", "#34d399"];
 const CLUSTER_COLORS_LIGHT = ["#1d4ed8", "#6d28d9", "#15803d", "#b45309", "#be185d", "#0f766e", "#c2410c", "#2563eb", "#7e22ce", "#047857"];
+
+const AGENT_THEME = {
+  claude: { color: "#e07b53", light: "#c2542d", label: "Claude", mark: "C" },
+  gemini: { color: "#4d94ff", light: "#1d4ed8", label: "Gemini", mark: "G" },
+  openai: { color: "#19b88a", light: "#0f766e", label: "Codex", mark: "O" },
+  grok: { color: "#c084fc", light: "#7e22ce", label: "Grok", mark: "X" },
+  deepseek: { color: "#60a5fa", light: "#2563eb", label: "DeepSeek", mark: "D" },
+  dirty: { color: "#51a2ff", light: "#2563eb", label: "Modified", mark: "Δ" },
+};
+const archLogoCache = new Map();
+
+function agentLogoImg(provider, onLoad) {
+  if (!provider || provider === "dirty") return null;
+  const hit = archLogoCache.get(provider);
+  if (hit) return hit.ok ? hit.img : null;
+  const img = new Image();
+  const entry = { img, ok: false };
+  archLogoCache.set(provider, entry);
+  img.onload = () => { entry.ok = true; onLoad?.(); };
+  img.onerror = () => { entry.ok = false; };
+  img.src = iconUrl(provider);
+  return null;
+}
+
+function shortAge(iso) {
+  if (!iso) return "";
+  const ms = Math.max(0, Date.now() - Date.parse(iso));
+  if (ms < 60_000) return "now";
+  if (ms < 3_600_000) return `${Math.round(ms / 60_000)}m`;
+  if (ms < 86_400_000) return `${Math.round(ms / 3_600_000)}h`;
+  return `${Math.round(ms / 86_400_000)}d`;
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
 
 function clusterPalette() {
   return document.documentElement.dataset.mode === "light" ? CLUSTER_COLORS_LIGHT : CLUSTER_COLORS_DARK;
@@ -3070,8 +3114,15 @@ function buildArchInspector(arch, nodes, edges) {
 
   const actions = [];
   if (!selected.isFile) {
-    const zoomBtn = el("button", "act-btn primary", "Zoom into files");
-    zoomBtn.onclick = () => { ui.archScope = selected.id; ui.archLevel = "files"; ui.archPick = null; fetchArch(); };
+    const isPkg = arch.level === "packages";
+    const zoomBtn = el("button", "act-btn primary", isPkg ? `Drill into modules (${selected.files} files)` : `Open ${selected.files} files`);
+    zoomBtn.onclick = () => {
+      ui.archScope = selected.id;
+      ui.archLevel = isPkg ? "subsystems" : "files";
+      ui.archClusterFilter = "";
+      ui.archPick = null;
+      fetchArch();
+    };
     actions.push(zoomBtn);
   } else if (selected.cluster && !ui.archScope) {
     const focusBtn = el("button", "act-btn primary", `Focus ${selected.cluster}`);
@@ -3151,40 +3202,58 @@ function updateArchInspectorOnly() {
 }
 
 function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
-  const clusterIds = [...new Set(nodes.map((n) => n.cluster || "(root)"))];
+  const isFileMode = arch.level === "files";
+  const isPkgMode = arch.level === "packages";
+  const anchorOf = (n) => (isPkgMode ? n.id : (n.cluster || "(root)"));
+  const clusterIds = [...new Set(nodes.map(anchorOf))];
+  const clusterSizes = new Map();
+  for (const n of nodes) {
+    const c = anchorOf(n);
+    clusterSizes.set(c, (clusterSizes.get(c) || 0) + 1);
+  }
+  const avgClusterSize = Math.max(1, nodes.length / Math.max(1, clusterIds.length));
   const anchors = new Map();
   const cCount = Math.max(1, clusterIds.length);
-  const scaleFactor = Math.sqrt(Math.max(1, nodes.length / 80));
-  const spread2d = cCount === 1 ? 0 : Math.min(340, (115 + cCount * 18) * scaleFactor);
-  const spread3d = cCount === 1 ? 0 : Math.min(280, (110 + cCount * 13) * scaleFactor);
+  const scaleFactor = Math.sqrt(Math.max(0.85, nodes.length / 55));
+  const spread2d = cCount === 1 ? 0 : Math.min(310, (isPkgMode ? 128 : 96 + cCount * 16) * scaleFactor);
+  const spread3d = cCount === 1 ? 0 : Math.min(250, (isPkgMode ? 132 : 92 + cCount * 12) * scaleFactor);
 
   clusterIds.forEach((cid, i) => {
-    const colorIdx = clusterColorMap?.has(cid) ? clusterColorMap.get(cid) : i;
+    const colorKey = isPkgMode ? (nodes.find((n) => n.id === cid)?.cluster || cid) : cid;
+    const colorIdx = clusterColorMap?.has(colorKey) ? clusterColorMap.get(colorKey) : i;
+    const sz = clusterSizes.get(cid) || 1;
+    // Keep tiny 1-2 file folders tucked closer so they don't blow out the bounding box.
+    const radialWeight = (cCount <= 2 || isPkgMode) ? 1 : Math.max(0.68, Math.min(1.12, 0.72 + Math.sqrt(sz / avgClusterSize) * 0.3));
     if (dim === "3d") {
       // Fibonacci sphere distribution for balanced 3D clusters.
       const y = cCount === 1 ? 0 : 1 - (i / Math.max(1, cCount - 1)) * 2;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = i * 2.399963229728653;
-      anchors.set(cid, { x: Math.cos(theta) * r * spread3d, y: y * spread3d, z: Math.sin(theta) * r * spread3d, idx: colorIdx });
+      const rad = spread3d * radialWeight;
+      anchors.set(cid, { x: Math.cos(theta) * r * rad, y: y * rad, z: Math.sin(theta) * r * rad, idx: colorIdx });
     } else {
       const angle = (i / cCount) * Math.PI * 2 - Math.PI / 2;
-      anchors.set(cid, { x: Math.cos(angle) * spread2d, y: Math.sin(angle) * spread2d * 0.72, z: 0, idx: colorIdx });
+      const rad = spread2d * radialWeight;
+      anchors.set(cid, { x: Math.cos(angle) * rad, y: Math.sin(angle) * rad * 0.72, z: 0, idx: colorIdx });
     }
   });
 
-  const isFileMode = arch.level === "files";
   const simNodes = nodes.map((n) => {
-    const anc = anchors.get(n.cluster || "(root)") || { x: 0, y: 0, z: 0, idx: 0 };
+    const aKey = anchorOf(n);
+    const anc = anchors.get(aKey) || { x: 0, y: 0, z: 0, idx: 0 };
     const h1 = hashUnit(n.id) * Math.PI * 2;
     const h2 = hashUnit(`${n.id}:b`);
-    const jitter = isFileMode ? 24 + h2 * 44 : 18 + h2 * 30;
+    const jitter = isFileMode ? 24 + h2 * 44 : (isPkgMode ? 8 + h2 * 10 : 18 + h2 * 30);
     const r = isFileMode
       ? Math.max(3.4, Math.min(15, 2.7 + Math.sqrt(n.loc || 1) * 0.34))
-      : Math.max(6, Math.min(22, 5 + Math.sqrt(n.loc || 1) * 0.22));
+      : (isPkgMode
+        ? Math.max(9, Math.min(24, 7.5 + Math.sqrt(n.loc || 1) * 0.13))
+        : Math.max(6, Math.min(20, 5 + Math.sqrt(n.loc || 1) * 0.18)));
     return {
       data: n,
       id: n.id,
       cluster: n.cluster || "(root)",
+      anchorKey: aKey,
       cIdx: anc.idx,
       r,
       deg: (n.inDeg || 0) + (n.outDeg || 0),
@@ -3219,7 +3288,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
       for (let i = 0; i < N; i++) {
         const n = simNodes[i];
         if (n.pinned) continue;
-        const anc = anchors.get(n.cluster);
+        const anc = anchors.get(n.anchorKey);
         if (anc) {
           n.vx += (anc.x - n.x) * clusterPull * alpha;
           n.vy += (anc.y - n.y) * clusterPull * alpha;
@@ -3284,50 +3353,58 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
     }
   };
 
-  // Pre-settle synchronously so frame 1 is already a calm clustered constellation.
-  tick(75);
-  alpha = 0.25;
+  // Pre-settle thoroughly so frame 1 opens calm and steady with zero frantic wobble.
+  tick(120);
+  alpha = 0.04;
 
   const sim = {
     arch, rawNodes: nodes, rawEdges: edges, dim,
     nodes: simNodes, edges: simEdges, adj, clusterIds, anchors,
-    zoom: 1, panX: 0, panY: 0, rotY: 0.45, rotX: 0.28,
+    zoom: 1, targetZoom: 1, panX: 0, targetPanX: 0, panY: 0, targetPanY: 0,
+    rotY: 0.42, targetRotY: 0.42, rotX: 0.26, targetRotX: 0.26,
     hoverId: null, selectedId: ui.archPick, dragNode: null,
     raf: 0, canvas: null, tipEl: null,
     get alpha() { return alpha; },
-    reheat(v = 0.35) { alpha = Math.max(alpha, v); },
+    reheat(v = 0.24) { alpha = Math.max(alpha, v); },
     tick,
-    fit(W, H) {
-      const safeTop = 56;
-      const safeBottom = 32;
-      const safeX = 30;
+    fit(W, H, instant = false) {
+      const safeTop = 58;
+      const safeBottom = 34;
+      const safeX = 34;
       const availW = Math.max(120, W - safeX * 2);
       const availH = Math.max(120, H - safeTop - safeBottom);
       const centerOffsetY = (safeTop - safeBottom) / 2;
+      let nextZoom = 1, nextPanX = 0, nextPanY = centerOffsetY;
       if (dim === "3d") {
         let maxR = 1;
         for (const n of simNodes) {
-          const d = Math.hypot(n.x, n.y, n.z) + n.r + 22;
+          const d = Math.hypot(n.x, n.y, n.z) + n.r + 24;
           if (d > maxR) maxR = d;
         }
-        sim.zoom = Math.max(0.32, Math.min(1.65, (Math.min(availW, availH) * 0.49) / maxR));
-        sim.panX = 0;
-        sim.panY = centerOffsetY;
-        return;
+        nextZoom = Math.max(0.4, Math.min(1.45, (Math.min(availW, availH) * 0.48) / maxR));
+      } else {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const n of simNodes) {
+          const pad = n.r + 30;
+          if (n.x - pad < minX) minX = n.x - pad;
+          if (n.x + pad > maxX) maxX = n.x + pad;
+          if (n.y - pad < minY) minY = n.y - pad;
+          if (n.y + pad > maxY) maxY = n.y + pad;
+        }
+        const spanX = Math.max(60, maxX - minX);
+        const spanY = Math.max(60, maxY - minY);
+        nextZoom = Math.max(0.4, Math.min(1.45, Math.min(availW / spanX, availH / spanY)));
+        nextPanX = -((minX + maxX) / 2) * nextZoom;
+        nextPanY = centerOffsetY - ((minY + maxY) / 2) * nextZoom;
       }
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const n of simNodes) {
-        const pad = n.r + 28;
-        if (n.x - pad < minX) minX = n.x - pad;
-        if (n.x + pad > maxX) maxX = n.x + pad;
-        if (n.y - pad < minY) minY = n.y - pad;
-        if (n.y + pad > maxY) maxY = n.y + pad;
+      sim.targetZoom = nextZoom;
+      sim.targetPanX = nextPanX;
+      sim.targetPanY = nextPanY;
+      if (instant) {
+        sim.zoom = nextZoom;
+        sim.panX = nextPanX;
+        sim.panY = nextPanY;
       }
-      const spanX = Math.max(60, maxX - minX);
-      const spanY = Math.max(60, maxY - minY);
-      sim.zoom = Math.max(0.32, Math.min(1.65, Math.min(availW / spanX, availH / spanY)));
-      sim.panX = -((minX + maxX) / 2) * sim.zoom;
-      sim.panY = centerOffsetY - ((minY + maxY) / 2) * sim.zoom;
     },
     wake() {},
   };
@@ -3355,13 +3432,14 @@ function renderArchGraph(arch) {
     : [...new Set(arch.nodes.map((n) => n.cluster || "(root)"))]);
   const clusterColorMap = new Map(allClusters.map((cid, i) => [cid, i]));
 
-  const simSig = `${archKey}|${ui.archDim}|${q}|${cf}|${nodes.length}`;
+  const simSig = `${activeSlug}|${arch.level}|${arch.scope}|${ui.archDim}|${q}|${cf}|${nodes.length}`;
   if (!archSim || archSim.sig !== simSig) {
     stopArchSim();
     archSim = createArchSimulation(arch, nodes, edges, ui.archDim, clusterColorMap);
     archSim.sig = simSig;
   }
   const sim = archSim;
+  sim.arch = arch;
   sim.selectedId = ui.archPick && kept.has(ui.archPick) ? ui.archPick : null;
 
   const stage = el("div", "arch-stage");
@@ -3391,9 +3469,9 @@ function renderArchGraph(arch) {
   const zoomIn = el("button", "arch-zoom-btn", "+");
   const zoomOut = el("button", "arch-zoom-btn", "−");
   const zoomFit = el("button", "arch-zoom-btn", "Fit");
-  zoomIn.onclick = () => { sim.zoom = Math.min(4, sim.zoom * 1.25); sim.wake(); };
-  zoomOut.onclick = () => { sim.zoom = Math.max(0.3, sim.zoom / 1.25); sim.wake(); };
-  zoomFit.onclick = () => { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410); sim.wake(); };
+  zoomIn.onclick = () => { sim.targetZoom = Math.min(2.8, sim.targetZoom * 1.16); sim.wake(); };
+  zoomOut.onclick = () => { sim.targetZoom = Math.max(0.4, sim.targetZoom / 1.16); sim.wake(); };
+  zoomFit.onclick = () => { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410, false); sim.wake(); };
   stage.append(el("div", "arch-hud tr",
     el("div", "arch-seg",
       edgeBtn("all", "All links"),
@@ -3403,7 +3481,7 @@ function renderArchGraph(arch) {
     zoomIn, zoomOut, zoomFit));
 
   stage.append(el("div", "arch-hud bl",
-    `${ui.archDim === "3d" ? "Drag to orbit 3D · scroll zoom" : "Drag pan · drag orbs · scroll zoom"} · size = LOC · color = cluster`));
+    `${ui.archDim === "3d" ? "Drag to orbit · gentle scroll zoom" : "Drag pan · dbl-click to drill in"} · size = LOC`));
   const tip = el("div", "arch-hud br");
   tip.hidden = true;
   sim.tipEl = tip;
@@ -3416,7 +3494,7 @@ function renderArchGraph(arch) {
     if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
-      if (!sim.fittedOnce) { sim.fit(W, H); sim.fittedOnce = true; }
+      if (!sim.fittedOnce) { sim.fit(W, H, true); sim.fittedOnce = true; }
     }
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -3461,13 +3539,13 @@ function renderArchGraph(arch) {
         const persp = focal / Math.max(120, focal + z2);
         n.sx = cx + x1 * persp * sim.zoom;
         n.sy = cy + y2 * persp * sim.zoom;
-        n.sr = Math.max(2.2, n.r * persp * sim.zoom);
+        n.sr = Math.max(2.4, Math.min(34, n.r * persp * sim.zoom));
         n.rz = z2;
-        n.sDepth = Math.max(0.25, Math.min(1.15, persp));
+        n.sDepth = Math.max(0.28, Math.min(1.15, persp));
       } else {
         n.sx = cx + n.x * sim.zoom;
         n.sy = cy + n.y * sim.zoom;
-        n.sr = Math.max(2.5, n.r * Math.min(1.8, Math.pow(sim.zoom, 0.72)));
+        n.sr = Math.max(2.6, Math.min(34, n.r * Math.min(1.65, Math.pow(sim.zoom, 0.65))));
         n.rz = 0;
         n.sDepth = 1;
       }
@@ -3475,20 +3553,24 @@ function renderArchGraph(arch) {
 
     const focusId = sim.hoverId || sim.selectedId;
     const focusNeighbors = focusId ? sim.adj.get(focusId) : null;
+    const nodeById = new Map(sim.nodes.map((n) => [n.id, n]));
+    const bodyFont = getComputedStyle(document.body).fontFamily;
+    const surfaceCol = style.getPropertyValue("--surface").trim() || (isLight ? "#ffffff" : "#141416");
 
-    // 2D cluster halos (soft enclosing bubbles showing division of concerns).
+    // 2D cluster halos (soft enclosing bubbles showing division of concerns; skipped in Packages where every orb is its own package).
     const clusterGroups = new Map();
     for (const n of sim.nodes) {
       if (!clusterGroups.has(n.cluster)) clusterGroups.set(n.cluster, []);
       clusterGroups.get(n.cluster).push(n);
     }
-    if (sim.dim === "2d" && clusterGroups.size > 1) {
+    const clusterHaloLabels = [];
+    if (sim.dim === "2d" && arch.level !== "packages" && clusterGroups.size > 1) {
       for (const [cid, list] of clusterGroups) {
-        if (!list.length) continue;
+        if (list.length < 2) continue;
         let mx = 0, my = 0;
         for (const n of list) { mx += n.sx; my += n.sy; }
         mx /= list.length; my /= list.length;
-        let rad = 18;
+        let rad = 20;
         for (const n of list) {
           const d = Math.hypot(n.sx - mx, n.sy - my) + n.sr + 10;
           if (d > rad) rad = d;
@@ -3498,21 +3580,78 @@ function renderArchGraph(arch) {
         ctx.beginPath();
         ctx.arc(mx, my, rad, 0, Math.PI * 2);
         ctx.fillStyle = col;
-        ctx.globalAlpha = focusId ? 0.035 : (isLight ? 0.055 : 0.065);
+        ctx.globalAlpha = focusId ? 0.03 : (isLight ? 0.045 : 0.055);
         ctx.fill();
-        ctx.globalAlpha = focusId ? 0.12 : 0.22;
+        ctx.globalAlpha = focusId ? 0.11 : 0.2;
         ctx.strokeStyle = col;
         ctx.setLineDash([3, 4]);
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.globalAlpha = focusId ? 0.45 : 0.85;
-        ctx.fillStyle = col;
-        ctx.font = `600 10px ${getComputedStyle(document.body).fontFamily}`;
-        ctx.textAlign = "center";
-        ctx.fillText(clip(cid, 24), mx, my - rad - 5);
         ctx.restore();
+        clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length });
       }
+    }
+
+    // Active / recent agent modification zones: soft glowing bubbled areas wrapping every orb touched in the last N minutes.
+    const activeZones = [];
+    for (const zone of arch.agentZones || []) {
+      const zNodes = (zone.nodes || []).map((id) => nodeById.get(id)).filter(Boolean);
+      if (!zNodes.length) continue;
+      const theme = AGENT_THEME[zone.provider] || AGENT_THEME.dirty;
+      const col = isLight ? theme.light : theme.color;
+      activeZones.push({ zone, zNodes, theme, col });
+
+      ctx.save();
+      // Soft organic metaball bridges connecting nodes modified by the same agent.
+      if (zNodes.length > 1) {
+        ctx.strokeStyle = col;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.lineWidth = Math.max(22, Math.min(36, 26 * sim.zoom));
+        ctx.globalAlpha = focusId ? 0.05 : (isLight ? 0.11 : 0.13);
+        ctx.beginPath();
+        for (let i = 0; i < zNodes.length - 1; i++) {
+          ctx.moveTo(zNodes[i].sx, zNodes[i].sy);
+          ctx.lineTo(zNodes[i + 1].sx, zNodes[i + 1].sy);
+        }
+        ctx.stroke();
+      }
+      // Soft glowing aura pillow around each modified orb.
+      for (const zn of zNodes) {
+        const auraR = zn.sr + Math.max(13, 15 * Math.min(1.2, sim.zoom));
+        const g = ctx.createRadialGradient(zn.sx, zn.sy, zn.sr * 0.4, zn.sx, zn.sy, auraR);
+        g.addColorStop(0, col);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.globalAlpha = (focusId ? 0.12 : (isLight ? 0.22 : 0.28)) * zn.sDepth;
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(zn.sx, zn.sy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Enclosing soft bubble contour around the agent's working neighborhood.
+      let zx = 0, zy = 0;
+      for (const zn of zNodes) { zx += zn.sx; zy += zn.sy; }
+      zx /= zNodes.length; zy /= zNodes.length;
+      let zRad = 22;
+      for (const zn of zNodes) {
+        const d = Math.hypot(zn.sx - zx, zn.sy - zy) + zn.sr + 14;
+        if (d > zRad) zRad = d;
+      }
+      if (zRad <= Math.min(W, H) * 0.44) {
+        ctx.beginPath();
+        ctx.arc(zx, zy, zRad, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.globalAlpha = focusId ? 0.025 : (isLight ? 0.055 : 0.075);
+        ctx.fill();
+        ctx.strokeStyle = col;
+        ctx.globalAlpha = focusId ? 0.22 : 0.62;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash(zone.live ? [] : [5, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
     }
 
     // Draw dependency links (weighted by usage count, filtered by edge mode).
@@ -3564,7 +3703,7 @@ function renderArchGraph(arch) {
       ctx.stroke();
 
       // Directional arrowhead on focused, cycle, violation, or heavy edges.
-      if (isHit || isBad || isWarn || (e.data.count || 1) >= 3) {
+      if (isHit || isBad || isWarn || (e.data.count || 1) >= 3 || arch.level === "packages") {
         const ang = Math.atan2(b.sy - my, b.sx - mx);
         const tipX = b.sx - Math.cos(ang) * (b.sr + 2);
         const tipY = b.sy - Math.sin(ang) * (b.sr + 2);
@@ -3576,6 +3715,24 @@ function renderArchGraph(arch) {
         ctx.lineTo(tipX - Math.cos(ang + 0.45) * arr, tipY - Math.sin(ang + 0.45) * arr);
         ctx.closePath();
         ctx.fill();
+      }
+      // Show link count pill on focused links (or heavy >=15 package links) so usage weight is clear without clutter.
+      if ((isHit || (arch.level === "packages" && !focusId && (e.data.count || 1) >= 15)) && (e.data.count || 1) > 1) {
+        const qx = 0.25 * a.sx + 0.5 * mx + 0.25 * b.sx;
+        const qy = 0.25 * a.sy + 0.5 * my + 0.25 * b.sy;
+        const txt = String(e.data.count);
+        ctx.font = `600 9px ${bodyFont}`;
+        const tw = ctx.measureText(txt).width;
+        ctx.globalAlpha = 0.92;
+        ctx.fillStyle = surfaceCol;
+        roundRectPath(ctx, qx - tw / 2 - 4, qy - 6.5, tw + 8, 13, 6);
+        ctx.fill();
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        ctx.fillStyle = inkCol;
+        ctx.textAlign = "center";
+        ctx.fillText(txt, qx, qy + 3);
       }
       ctx.restore();
     }
@@ -3651,11 +3808,93 @@ function renderArchGraph(arch) {
       return true;
     };
 
+    // Floating Agent Logo Badges perched cleanly over each active agent's bubbled zone (highest label priority!).
+    for (const { zone, zNodes, theme, col } of activeZones) {
+      let zx = 0, minSy = Infinity;
+      for (const zn of zNodes) {
+        zx += zn.sx;
+        if (zn.sy - zn.sr < minSy) minSy = zn.sy - zn.sr;
+      }
+      zx /= zNodes.length;
+      const age = shortAge(zone.latestAt);
+      const countTxt = zone.edits
+        ? `${zone.edits} ${zone.edits === 1 ? "edit" : "edits"}`
+        : `${zone.reads} read`;
+      const pillText = `${theme.label} · ${countTxt}${age ? ` · ${age}` : ""}`;
+      ctx.save();
+      ctx.font = `600 10px ${bodyFont}`;
+      const tw = ctx.measureText(pillText).width;
+      const pillW = tw + 30;
+      const pillH = 20;
+      let px = Math.max(pillW / 2 + 8, Math.min(W - pillW / 2 - 8, zx));
+      let py = Math.max(46 + pillH / 2, minSy - 16);
+      // Try gently shifting down if another badge already claimed the exact spot.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (tryPlaceLabel(px, py + pillH / 2, pillW + 4, pillH + 2)) break;
+        py += 23;
+      }
+      const left = px - pillW / 2;
+      const top = py - pillH / 2;
+      ctx.globalAlpha = focusId ? 0.72 : 0.97;
+      ctx.fillStyle = surfaceCol;
+      roundRectPath(ctx, left, top, pillW, pillH, 10);
+      ctx.fill();
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Circular logo medallion on the left of the pill.
+      const iconCx = left + 11;
+      const iconCy = py;
+      ctx.beginPath();
+      ctx.arc(iconCx, iconCy, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = zone.provider === "openai" ? "#18181b" : (isLight ? "#f4f4f5" : "#18181b");
+      ctx.fill();
+      const logoImg = agentLogoImg(zone.provider, () => sim.wake());
+      if (logoImg) {
+        ctx.drawImage(logoImg, iconCx - 5.2, iconCy - 5.2, 10.4, 10.4);
+      } else {
+        ctx.fillStyle = col;
+        ctx.font = `700 9px ${bodyFont}`;
+        ctx.textAlign = "center";
+        ctx.fillText(theme.mark, iconCx, iconCy + 3);
+      }
+      if (zone.live) {
+        ctx.beginPath();
+        ctx.arc(iconCx + 5.5, iconCy - 5.5, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = doneCol;
+        ctx.fill();
+      }
+
+      ctx.fillStyle = inkCol;
+      ctx.font = `600 10px ${bodyFont}`;
+      ctx.textAlign = "left";
+      ctx.fillText(pillText, left + 22, py + 3.5);
+      ctx.restore();
+    }
+
+    // Collision-checked 2D cluster halo labels (with clean backdrop so they never clash with agent pills or orbs).
+    for (const h of clusterHaloLabels.sort((a, b) => b.count - a.count)) {
+      const text = clip(h.cid, 24);
+      ctx.save();
+      ctx.font = `600 10px ${bodyFont}`;
+      ctx.textAlign = "center";
+      const tw = ctx.measureText(text).width;
+      const ly = Math.max(50, h.ly);
+      if (!tryPlaceLabel(h.mx, ly, tw + 8, 12)) { ctx.restore(); continue; }
+      ctx.globalAlpha = focusId ? 0.42 : 0.9;
+      ctx.fillStyle = bgCol;
+      ctx.fillRect(h.mx - tw / 2 - 4, ly - 10, tw + 8, 13);
+      ctx.fillStyle = h.col;
+      ctx.fillText(text, h.mx, ly);
+      ctx.restore();
+    }
+
     // Floating 3D cluster labels placed cleanly above each cluster's top sphere.
-    const bodyFont = getComputedStyle(document.body).fontFamily;
-    if (sim.dim === "3d" && clusterGroups.size > 1) {
+    if (sim.dim === "3d" && arch.level !== "packages" && clusterGroups.size > 1) {
       const sortedClusters = [...clusterGroups.entries()].sort((a, b) => b[1].length - a[1].length);
       for (const [cid, list] of sortedClusters) {
+        if (list.length < 2) continue;
         let mx = 0, minSy = Infinity, md = 0;
         for (const n of list) {
           mx += n.sx;
@@ -3680,16 +3919,16 @@ function renderArchGraph(arch) {
       }
     }
 
-    // Crisp priority-ordered, collision-free node labels: focused first, then top neighbors or top hubs.
+    // Crisp priority-ordered, collision-free node labels: focused first, then top neighbors or key modules/packages.
     ctx.save();
     ctx.textAlign = "center";
-    const showAllLabels = sim.zoom > 1.65 || sim.nodes.length <= 20;
+    const showAllLabels = sim.zoom > 1.5 || sim.nodes.length <= 45;
     const labelCandidates = sim.nodes
       .filter((n) => {
         const isFocus = n.id === focusId;
         const isNeigh = Boolean(focusNeighbors?.has(n.id));
         if (focusId) return isFocus || isNeigh;
-        return showAllLabels || n.r >= 9.5 || n.data.agents.length > 0;
+        return showAllLabels || n.r >= 9.5 || n.data.agents.length > 0 || n.data.providers?.length > 0;
       })
       .sort((a, b) => {
         if (a.id === focusId) return -1;
@@ -3703,7 +3942,8 @@ function renderArchGraph(arch) {
       if (!isFocus && focusId && drawnNeighbors >= 9) continue;
       if (!isFocus && !focusId && !showAllLabels && placedLabels.length >= 16) continue;
       ctx.font = `${isFocus ? "600 11px" : "500 9.6px"} ${bodyFont}`;
-      const label = clip(n.data.label, isFocus ? 32 : 18);
+      const rawLabel = isFocus ? n.data.label : (n.data.shortLabel || n.data.label);
+      const label = clip(rawLabel, isFocus ? 32 : 20);
       const tw = ctx.measureText(label).width;
       const lx = n.sx;
       const ly = n.sy + n.sr + 11;
@@ -3714,7 +3954,7 @@ function renderArchGraph(arch) {
       ctx.fillStyle = bgCol;
       ctx.globalAlpha = isFocus ? 0.92 : 0.72;
       ctx.fillRect(lx - tw / 2 - 4, ly - 9, tw + 8, 12);
-      ctx.globalAlpha = isFocus ? 1 : (focusId ? 0.92 : 0.8 * n.sDepth);
+      ctx.globalAlpha = isFocus ? 1 : (focusId ? 0.92 : 0.84 * n.sDepth);
       ctx.fillStyle = isFocus ? inkCol : muteCol;
       ctx.fillText(label, lx, ly);
     }
@@ -3725,9 +3965,29 @@ function renderArchGraph(arch) {
     sim.raf = 0;
     if (sim.canvas !== canvas || !canvas.isConnected) return;
     if (sim.alpha > 0.015) sim.tick(1);
-    if (sim.dim === "3d" && ui.archSpin && !sim.dragging) sim.rotY += 0.0055;
+    if (sim.dim === "3d" && ui.archSpin && !sim.dragging) sim.targetRotY += 0.0045;
+    // Smooth quiet interpolation for zoom, pan, and 3D orbit (zero jarring snaps).
+    const ease = 0.22;
+    sim.zoom += (sim.targetZoom - sim.zoom) * ease;
+    sim.panX += (sim.targetPanX - sim.panX) * ease;
+    sim.panY += (sim.targetPanY - sim.panY) * ease;
+    sim.rotY += (sim.targetRotY - sim.rotY) * ease;
+    sim.rotX += (sim.targetRotX - sim.rotX) * ease;
+    const settlingCam =
+      Math.abs(sim.targetZoom - sim.zoom) > 0.001
+      || Math.abs(sim.targetPanX - sim.panX) > 0.2
+      || Math.abs(sim.targetPanY - sim.panY) > 0.2
+      || Math.abs(sim.targetRotY - sim.rotY) > 0.001
+      || Math.abs(sim.targetRotX - sim.rotX) > 0.001;
+    if (!settlingCam) {
+      sim.zoom = sim.targetZoom;
+      sim.panX = sim.targetPanX;
+      sim.panY = sim.targetPanY;
+      sim.rotY = sim.targetRotY;
+      sim.rotX = sim.targetRotX;
+    }
     draw();
-    if (sim.alpha > 0.015 || (sim.dim === "3d" && ui.archSpin) || sim.dragging) {
+    if (sim.alpha > 0.015 || settlingCam || (sim.dim === "3d" && ui.archSpin) || sim.dragging) {
       sim.raf = requestAnimationFrame(loop);
     }
   };
@@ -3754,7 +4014,7 @@ function renderArchGraph(arch) {
     const rect = canvas.getBoundingClientRect();
     const mx = ev.clientX - rect.left;
     const my = ev.clientY - rect.top;
-    downPos = { x: ev.clientX, y: ev.clientY, panX: sim.panX, panY: sim.panY, rotX: sim.rotX, rotY: sim.rotY };
+    downPos = { x: ev.clientX, y: ev.clientY, panX: sim.targetPanX, panY: sim.targetPanY, rotX: sim.targetRotX, rotY: sim.targetRotY };
     moved = false;
     sim.dragging = true;
     canvas.setPointerCapture(ev.pointerId);
@@ -3762,7 +4022,7 @@ function renderArchGraph(arch) {
     if (hit && sim.dim === "2d") {
       sim.dragNode = hit;
       hit.pinned = true;
-      sim.reheat(0.3);
+      sim.reheat(0.2);
     } else {
       sim.dragNode = null;
     }
@@ -3783,13 +4043,13 @@ function renderArchGraph(arch) {
         const H = canvas.clientHeight || 410;
         sim.dragNode.x = (mx - (W / 2 + sim.panX)) / sim.zoom;
         sim.dragNode.y = (my - (H / 2 + sim.panY)) / sim.zoom;
-        sim.reheat(0.2);
+        sim.reheat(0.16);
       } else if (sim.dim === "3d") {
-        sim.rotY = downPos.rotY + dx * 0.008;
-        sim.rotX = Math.max(-1.45, Math.min(1.45, downPos.rotX + dy * 0.008));
+        sim.targetRotY = downPos.rotY + dx * 0.0055;
+        sim.targetRotX = Math.max(-1.45, Math.min(1.45, downPos.rotX + dy * 0.0055));
       } else {
-        sim.panX = downPos.panX + dx;
-        sim.panY = downPos.panY + dy;
+        sim.targetPanX = downPos.panX + dx;
+        sim.targetPanY = downPos.panY + dy;
       }
       sim.wake();
       return;
@@ -3801,7 +4061,8 @@ function renderArchGraph(arch) {
       sim.hoverId = nextHover;
       if (hit) {
         tip.hidden = false;
-        tip.textContent = `${hit.id} · ${count(hit.data.loc)} LOC · ${hit.data.inDeg}← ${hit.data.outDeg}→`;
+        const filesPart = !hit.data.isFile ? ` · ${hit.data.files}f` : "";
+        tip.textContent = `${hit.id}${filesPart} · ${count(hit.data.loc)} LOC · ${hit.data.inDeg}← ${hit.data.outDeg}→`;
       } else {
         tip.hidden = true;
       }
@@ -3831,7 +4092,8 @@ function renderArchGraph(arch) {
     const hit = hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
     if (hit && !hit.data.isFile) {
       ui.archScope = hit.id;
-      ui.archLevel = "files";
+      ui.archLevel = arch.level === "packages" ? "subsystems" : "files";
+      ui.archClusterFilter = "";
       ui.archPick = null;
       fetchArch();
     }
@@ -3839,14 +4101,28 @@ function renderArchGraph(arch) {
 
   canvas.onwheel = (ev) => {
     ev.preventDefault();
-    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
-    sim.zoom = Math.max(0.3, Math.min(4.2, sim.zoom * factor));
+    const rawDy = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
+    const dy = Math.max(-36, Math.min(36, rawDy));
+    // Ultra-calm exponential zoom scaled to pixel delta (Mac trackpad friendly, no crazy jump).
+    const speed = ev.ctrlKey ? 0.0055 : 0.0011;
+    const prevZ = sim.targetZoom;
+    const nextZ = Math.max(0.4, Math.min(2.8, prevZ * Math.exp(-dy * speed)));
+    if (Math.abs(nextZ - prevZ) < 0.0005) return;
+    if (sim.dim === "2d") {
+      const rect = canvas.getBoundingClientRect();
+      const mx = ev.clientX - rect.left - (canvas.clientWidth || 540) / 2;
+      const my = ev.clientY - rect.top - (canvas.clientHeight || 410) / 2;
+      const ratio = nextZ / prevZ;
+      sim.targetPanX = mx - (mx - sim.targetPanX) * ratio;
+      sim.targetPanY = my - (my - sim.targetPanY) * ratio;
+    }
+    sim.targetZoom = nextZ;
     sim.wake();
   };
 
   // Draw immediately once mounted so even static/headless snapshots show the full constellation on frame 1!
   requestAnimationFrame(() => {
-    if (!sim.fittedOnce) { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410); sim.fittedOnce = true; }
+    if (!sim.fittedOnce) { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410, true); sim.fittedOnce = true; }
     draw();
     sim.wake();
   });
@@ -4003,7 +4279,7 @@ function renderArch() {
   if (!hubConnected) {
     return [el("div", "empty", "Architecture view requires the live local hub. Run track.mjs serve to inspect imports, code tree, and worktrees.")];
   }
-  const wantKey = `${activeSlug}|${ui.archLevel}|${ui.archScope}`;
+  const wantKey = `${activeSlug}|${ui.archLevel}|${ui.archScope}|${ui.archWindow}`;
   if ((!archData || archKey !== wantKey) && !ui.archLoading) {
     fetchArch();
   }
@@ -4048,6 +4324,12 @@ function renderArch() {
     b.onclick = () => { ui.archLevel = id; ui.archScope = ""; ui.archClusterFilter = ""; ui.archPick = null; fetchArch(); };
     return b;
   };
+  const winBtn = (mins, label) => {
+    const b = el("button", ui.archWindow === mins ? "on" : "", label);
+    b.title = mins ? `Highlight agent and uncommitted edits in the last ${label}` : "Highlight all uncommitted changes";
+    b.onclick = () => { ui.archWindow = mins; fetchArch(); };
+    return b;
+  };
   const subBtn = (id, label) => {
     const b = el("button", ui.archSub === id ? "on" : "", label);
     b.onclick = () => { if (id !== "graph") stopArchSim(); ui.archSub = id; render(); };
@@ -4063,18 +4345,22 @@ function renderArch() {
       subBtn("tree", "Code tree"),
       subBtn("issues", `Issues${totalIssues ? ` (${totalIssues})` : ""}`)),
     ui.archSub === "graph" ? el("div", "arch-seg",
-      levelBtn("files", "Files"),
+      levelBtn("packages", "Packages"),
       levelBtn("subsystems", "Modules"),
-      levelBtn("packages", "Packages")) : null,
+      levelBtn("files", "Files")) : null,
+    ui.archSub === "graph" ? el("div", "arch-seg",
+      winBtn(15, "15m"),
+      winBtn(60, "1h"),
+      winBtn(0, "All Δ")) : null,
     refreshBtn);
 
   const crumb = ui.archScope && ui.archSub === "graph" ? el("div", "arch-crumb",
     (() => {
-      const back = el("button", "back-btn", "‹ All modules");
-      back.onclick = () => { ui.archScope = ""; ui.archPick = null; fetchArch(); };
+      const back = el("button", "back-btn", "‹ All");
+      back.onclick = () => { ui.archScope = ""; ui.archLevel = "subsystems"; ui.archPick = null; fetchArch(); };
       return back;
     })(),
-    el("span", "", `Scope: ${ui.archScope}`)) : null;
+    el("span", "", `Scope: ${ui.archScope} (${arch.level === "files" ? "files" : "modules"})`)) : null;
 
   const body = ui.archSub === "tree"
     ? renderArchTree(arch)

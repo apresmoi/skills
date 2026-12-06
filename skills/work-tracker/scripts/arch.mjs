@@ -310,6 +310,13 @@ export function scanWorktrees(root) {
         return toPosix((arrow >= 0 ? rawPath.slice(arrow + 4) : rawPath).replace(/^"|"$/g, ""));
       }).filter((f) => f && !f.startsWith(".tracker/"));
     } catch {}
+    const dirtyMtimes = {};
+    for (const rel of dirty) {
+      try {
+        const st = fs.statSync(path.join(wtPath, rel));
+        if (st.isFile()) dirtyMtimes[rel] = st.mtimeMs;
+      } catch {}
+    }
     worktrees.push({
       id: isMain ? "main" : path.basename(wtPath),
       branch,
@@ -317,6 +324,7 @@ export function scanWorktrees(root) {
       isMain,
       dirtyCount: dirty.length,
       dirtyFiles: dirty,
+      dirtyMtimes,
     });
   }
   return worktrees;
@@ -477,8 +485,26 @@ function buildCodeTree(fileInfos, dirtyByFile, agentsByFile) {
   return serialize(root, 0).children;
 }
 
+function normalizeProvider(agent, model = "") {
+  const s = `${agent || ""} ${model || ""}`.toLowerCase();
+  if (/gemini|agy|antigravity|neon|carbon/.test(s)) return "gemini";
+  if (/openai|codex|chatgpt|gpt/.test(s)) return "openai";
+  if (/grok|xai/.test(s)) return "grok";
+  if (/deepseek/.test(s)) return "deepseek";
+  if (/claude|anthropic|opus|sonnet|haiku/.test(s)) return "claude";
+  return null;
+}
+
+const PROVIDER_LABEL = {
+  claude: "Claude",
+  gemini: "Gemini",
+  openai: "Codex",
+  grok: "Grok",
+  deepseek: "DeepSeek",
+};
+
 // Compute the full raw file graph once per repo (cached in hub.mjs), then project to any zoom level in <1ms.
-export function scanRepoArch(tracker, { heartbeats = [] } = {}) {
+export function scanRepoArch(tracker, { heartbeats = [], workingTasks = [] } = {}) {
   const root = fs.realpathSync(path.dirname(tracker));
   const custom = loadCustomArch(tracker);
   const rawFiles = listRepoFiles(root);
@@ -545,36 +571,71 @@ export function scanRepoArch(tracker, { heartbeats = [] } = {}) {
 
   const worktrees = scanWorktrees(root);
   const dirtyByFile = new Map();
+  const dirtyMtimeByFile = new Map();
   for (const wt of worktrees) {
     for (const rel of wt.dirtyFiles) {
       if (!dirtyByFile.has(rel)) dirtyByFile.set(rel, new Set());
       dirtyByFile.get(rel).add(wt.branch);
+      const mtime = wt.dirtyMtimes?.[rel] || 0;
+      if (mtime > (dirtyMtimeByFile.get(rel) || 0)) dirtyMtimeByFile.set(rel, mtime);
     }
   }
 
-  const agentsByFile = new Map();
-  const activeAgents = [];
-  for (const hb of heartbeats || []) {
-    if (!hb?.agent) continue;
-    let relFile = null;
-    if (hb.file) {
-      const abs = path.resolve(root, hb.file);
-      let candidate = toPosix(path.relative(root, abs));
-      if (candidate.startsWith("..")) {
-        // Check if file lives inside a sibling worktree of this repo.
-        for (const wt of worktrees) {
-          const wtRel = toPosix(path.relative(wt.path, abs));
-          if (!wtRel.startsWith("..")) { candidate = wtRel; break; }
-        }
+  const relativize = (rawPath) => {
+    if (!rawPath || typeof rawPath !== "string") return null;
+    const abs = path.resolve(root, rawPath);
+    let candidate = toPosix(path.relative(root, abs));
+    if (candidate.startsWith("..")) {
+      for (const wt of worktrees) {
+        const wtRel = toPosix(path.relative(wt.path, abs));
+        if (!wtRel.startsWith("..")) { candidate = wtRel; break; }
       }
-      if (!candidate.startsWith("..")) relFile = candidate;
     }
-    activeAgents.push({ agent: hb.agent, thread: hb.thread || null, tool: hb.tool || null, at: hb.at, file: relFile });
-    if (relFile) {
-      if (!agentsByFile.has(relFile)) agentsByFile.set(relFile, []);
-      if (!agentsByFile.get(relFile).includes(hb.agent)) agentsByFile.get(relFile).push(hb.agent);
+    return candidate.startsWith("..") ? null : candidate;
+  };
+
+  const agentsByFile = new Map();
+  const touchesByFile = new Map();
+  const activeAgents = [];
+  const activeProviders = new Set();
+
+  const recordTouch = (relFile, touch) => {
+    if (!relFile) return;
+    if (!agentsByFile.has(relFile)) agentsByFile.set(relFile, []);
+    if (touch.agent && !agentsByFile.get(relFile).includes(touch.agent)) agentsByFile.get(relFile).push(touch.agent);
+    if (!touchesByFile.has(relFile)) touchesByFile.set(relFile, []);
+    touchesByFile.get(relFile).push(touch);
+  };
+
+  for (const hb of heartbeats || []) {
+    if (!hb?.agent && !hb?.provider) continue;
+    const provider = hb.provider || normalizeProvider(hb.agent) || "claude";
+    const agent = hb.agent || provider;
+    activeProviders.add(provider);
+    const relFile = relativize(hb.file);
+    const hbMs = Date.parse(hb.at || "") || Date.now();
+    activeAgents.push({ agent, provider, thread: hb.thread || null, tool: hb.tool || null, at: hb.at || new Date(hbMs).toISOString(), file: relFile });
+
+    const seenInHb = new Set();
+    if (Array.isArray(hb.touches)) {
+      for (const t of hb.touches) {
+        const rf = relativize(t.file);
+        if (!rf) continue;
+        seenInHb.add(rf);
+        const ms = Date.parse(t.at || "") || hbMs;
+        recordTouch(rf, { agent, provider, thread: hb.thread || null, kind: t.kind || "edit", tool: t.tool || null, at: t.at || new Date(ms).toISOString(), ms });
+      }
+    }
+    if (relFile && !seenInHb.has(relFile)) {
+      recordTouch(relFile, { agent, provider, thread: hb.thread || null, kind: hb.kind || "edit", tool: hb.tool || null, at: hb.at || new Date(hbMs).toISOString(), ms: hbMs });
     }
   }
+
+  for (const t of workingTasks || []) {
+    const p = normalizeProvider(t.agent, t.model);
+    if (p) activeProviders.add(p);
+  }
+  const soleActiveProvider = activeProviders.size === 1 ? [...activeProviders][0] : null;
 
   const fileCycles = findCycles(files.map((f) => f.path), fileEdges);
   const langCounts = {};
@@ -599,16 +660,19 @@ export function scanRepoArch(tracker, { heartbeats = [] } = {}) {
     fileCycles,
     worktrees,
     dirtyByFile,
+    dirtyMtimeByFile,
     agentsByFile,
+    touchesByFile,
+    soleActiveProvider,
     activeAgents,
     tree: buildCodeTree(files, dirtyByFile, agentsByFile),
   };
 }
 
 // Project the cached raw scan to a compact, render-ready view at packages / subsystems / files zoom.
-export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
+export function projectArch(scan, { level = "subsystems", scope = "", windowMin = 60 } = {}) {
   const cleanScope = scope ? scope.replace(/^\/+|\/+$/g, "") : "";
-  const effectiveLevel = cleanScope ? "files" : (["packages", "subsystems", "files"].includes(level) ? level : "subsystems");
+  const requestedLevel = ["packages", "subsystems", "files"].includes(level) ? level : "subsystems";
   const layerMeta = new Map(scan.customLayers.map((l) => [l.id, l]));
 
   const scopedFiles = cleanScope
@@ -616,12 +680,53 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
     : scan.files;
   const scopedSet = new Set(scopedFiles.map((f) => f.path));
 
+  let effectiveLevel = requestedLevel;
+  if (cleanScope) {
+    if (requestedLevel === "packages") {
+      effectiveLevel = "subsystems";
+    }
+    if (effectiveLevel === "subsystems") {
+      const subGroups = new Set(scopedFiles.map((f) => groupKeyFor(f.path, "subsystems", scan.customLayers)));
+      if (subGroups.size <= 1) effectiveLevel = "files";
+    }
+  }
+
   const groupOf = (rel) => {
     if (effectiveLevel === "files") return rel;
     return groupKeyFor(rel, effectiveLevel, scan.customLayers);
   };
 
+  const nowMs = Date.now();
+  const winMin = Number.isFinite(windowMin) ? Math.max(0, windowMin) : 60;
+  const cutoffMs = winMin > 0 ? nowMs - winMin * 60 * 1000 : 0;
+  const liveCutoffMs = nowMs - 10 * 60 * 1000;
+
   const groups = new Map();
+  const zoneMap = new Map(); // provider -> { provider, label, nodes: Set, edits: Set, reads: Set, latestMs, live, inferred }
+
+  const addZoneHit = (provider, nodeId, relFile, kind, ms, inferred = false) => {
+    if (!zoneMap.has(provider)) {
+      zoneMap.set(provider, {
+        id: provider,
+        provider,
+        label: PROVIDER_LABEL[provider] || (provider === "dirty" ? "Modified" : provider),
+        nodes: new Set(),
+        edits: new Set(),
+        reads: new Set(),
+        latestMs: 0,
+        live: false,
+        inferred,
+      });
+    }
+    const z = zoneMap.get(provider);
+    z.nodes.add(nodeId);
+    if (kind === "edit") z.edits.add(relFile);
+    else z.reads.add(relFile);
+    if (ms > z.latestMs) z.latestMs = ms;
+    if (!inferred) z.inferred = false;
+    if (ms >= liveCutoffMs && !inferred) z.live = true;
+  };
+
   for (const f of scopedFiles) {
     const id = groupOf(f.path);
     if (!groups.has(id)) {
@@ -637,7 +742,11 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
         outDeg: 0,
         worktrees: new Set(),
         dirtyFiles: [],
+        recentDirty: 0,
         agents: new Set(),
+        providers: new Set(),
+        agentEdits: 0,
+        latestTouchMs: 0,
         isFile: effectiveLevel === "files",
       });
     }
@@ -645,12 +754,39 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
     g.files += 1;
     g.loc += f.loc;
     g.langs[f.lang] = (g.langs[f.lang] || 0) + f.loc;
+
+    const touches = (scan.touchesByFile?.get(f.path) || []).filter((t) => !cutoffMs || t.ms >= cutoffMs);
+    let claimedByHook = false;
+    for (const t of touches) {
+      claimedByHook = true;
+      if (t.agent) g.agents.add(t.agent);
+      if (t.provider) {
+        g.providers.add(t.provider);
+        addZoneHit(t.provider, id, f.path, t.kind === "read" ? "read" : "edit", t.ms, false);
+      }
+      if (t.kind !== "read") g.agentEdits += 1;
+      if (t.ms > g.latestTouchMs) g.latestTouchMs = t.ms;
+    }
+
     const wts = scan.dirtyByFile.get(f.path);
     if (wts) {
       g.dirtyFiles.push(f.path);
       for (const b of wts) g.worktrees.add(b);
+      const mtime = scan.dirtyMtimeByFile?.get(f.path) || 0;
+      const inWindow = !cutoffMs || (mtime > 0 && mtime >= cutoffMs);
+      if (inWindow) {
+        g.recentDirty += 1;
+        if (mtime > g.latestTouchMs) g.latestTouchMs = mtime;
+        if (!claimedByHook) {
+          if (scan.soleActiveProvider) {
+            g.providers.add(scan.soleActiveProvider);
+            addZoneHit(scan.soleActiveProvider, id, f.path, "edit", mtime || nowMs, true);
+          } else {
+            addZoneHit("dirty", id, f.path, "edit", mtime || nowMs, false);
+          }
+        }
+      }
     }
-    for (const a of scan.agentsByFile.get(f.path) || []) g.agents.add(a);
   }
 
   const edgeMap = new Map();
@@ -718,9 +854,14 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
       const topLang = Object.entries(g.langs).sort((a, b) => b[1] - a[1])[0]?.[0] || "";
       const wts = [...g.worktrees];
       const cluster = groupKeyFor(g.id, clusterLevel, scan.customLayers);
+      let shortLabel = g.label;
+      if (effectiveLevel === "subsystems" && cluster && g.id.startsWith(`${cluster}/`)) {
+        shortLabel = g.id.slice(cluster.length + 1);
+      }
       return {
         id: g.id,
         label: g.label,
+        shortLabel,
         desc: g.desc,
         cluster,
         files: g.files,
@@ -734,8 +875,12 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
         worktrees: wts,
         overlap: wts.length > 1,
         dirtyCount: g.dirtyFiles.length,
+        recentDirty: g.recentDirty,
         dirtyFiles: g.dirtyFiles.slice(0, 8),
         agents: [...g.agents],
+        providers: [...g.providers],
+        agentEdits: g.agentEdits,
+        latestTouchAt: g.latestTouchMs ? new Date(g.latestTouchMs).toISOString() : null,
         isFile: g.isFile,
       };
     })
@@ -762,6 +907,25 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
       crossCluster: nodeCluster.get(e.from) !== nodeCluster.get(e.to),
     }));
 
+  const agentZones = [...zoneMap.values()]
+    .map((z) => {
+      const zoneNodes = [...z.nodes].filter((id) => kept.has(id));
+      return {
+        id: z.id,
+        provider: z.provider,
+        label: z.label,
+        nodes: zoneNodes,
+        edits: z.edits.size,
+        reads: z.reads.size,
+        files: [...z.edits, ...z.reads].slice(0, 8),
+        latestAt: z.latestMs ? new Date(z.latestMs).toISOString() : null,
+        live: z.live,
+        inferred: z.inferred,
+      };
+    })
+    .filter((z) => z.nodes.length > 0)
+    .sort((a, b) => (Number(b.provider !== "dirty") - Number(a.provider !== "dirty")) || (b.edits - a.edits));
+
   const overlaps = nodes.filter((n) => n.overlap).map((n) => ({ id: n.id, worktrees: n.worktrees, dirtyCount: n.dirtyCount }));
 
   return {
@@ -769,12 +933,14 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
     source: scan.source,
     level: effectiveLevel,
     scope: cleanScope,
+    windowMin: winMin,
     totalFiles: scan.totalFiles,
     totalLoc: scan.totalLoc,
     totalEdges: scan.totalEdges,
     languages: scan.languages.slice(0, 8),
     worktrees: scan.worktrees.map((w) => ({ id: w.id, branch: w.branch, isMain: w.isMain, dirtyCount: w.dirtyCount })),
     activeAgents: scan.activeAgents,
+    agentZones,
     clusters,
     nodes,
     edges: keptEdges,
