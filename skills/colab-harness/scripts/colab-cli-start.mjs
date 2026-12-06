@@ -28,6 +28,11 @@ const log = (msg) => console.error(`[cli-start ${new Date().toTimeString().slice
 const colab = (...args) => run("colab", args, { cwd: os.tmpdir(), timeout: 10 * 60000, maxBuffer: 4 << 20 }).then((r) => r.stdout + r.stderr, (e) => `${e.stdout ?? ""}${e.stderr ?? ""}${e.message}`);
 const workers = async () => JSON.parse((await run(process.execPath, [path.join(SCRIPTS, "colab.mjs"), "workers", "--json"], { timeout: 60000 })).stdout).filter((w) => w.state === "live");
 
+const answers = async (url) => {
+  const token = (await readFile(path.join(HOME, "token"), "utf8")).trim();
+  return fetch(url + "/health", { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }).then((r) => r.ok, () => false);
+};
+
 function nameFor(gpu, live) {
   const day = new Date().toISOString().slice(2, 10).replaceAll("-", "");
   const taken = new Set(live.map((w) => w.id));
@@ -74,7 +79,7 @@ for (const gpu of wanted) {
   while (Date.now() - t0 < 5 * 60000 && !up) {
     await new Promise((r) => setTimeout(r, 5000));
     const w = (await workers()).find((x) => x.id === name);
-    if (w) up = { ...w, name, gpu };
+    if (w && await answers(w.url)) up = { ...w, name, gpu };   // registered is not enough: a new tunnel needs seconds
   }
   if (up) break;
   log(`${gpu}: the worker did not register in 5 minutes; stopping that runtime (log: ${path.join(dir, `${name}.log`)})`);

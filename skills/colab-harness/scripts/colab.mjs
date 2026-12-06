@@ -152,11 +152,17 @@ const discoverRuntimes = async () => {
   return { repo, user: who.name, runtimes: runtimes.sort((a, b) => (b.started ?? "").localeCompare(a.started ?? "")), tok };
 };
 const retireRuntime = async (d, file) => {   // delete a stale record with one commit
-  if (d.relay) { await relayCall(d.relay, `/workers/${file}`, "DELETE").catch(() => null); return; }
+  // Registry workers are listed only while they report, and the registry forgets silent ones itself. A failed
+  // probe there usually means a tunnel only seconds old, so deleting the record would orphan a live worker.
+  if (d.relay) return;
   const body = [JSON.stringify({ key: "header", value: { summary: "runtime gone" } }), JSON.stringify({ key: "deletedFile", value: { path: file } })].join("\n");
   await fetch(`https://huggingface.co/api/datasets/${d.repo}/commit/main`, { method: "POST", headers: { authorization: `Bearer ${d.tok}`, "content-type": "application/x-ndjson" }, body }).catch(() => null);
 };
 const probe = async (url, token) => fetch(url.replace(/\/+$/, "") + "/health", { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+const probeFresh = async (url, token, tries = 6) => {   // a new quick tunnel can take ~30 s to answer
+  for (let i = 0; i < tries; i++) { await sleep(5000); if (await probe(url, token)) return true; }
+  return false;
+};
 const savedSessions = async () => { const { readdir } = await import("node:fs/promises"); let names = []; try { names = (await readdir(SESSIONS_DIR)).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)); } catch { /* none */ } const out = []; for (const n of names.sort()) out.push({ name: n, ...JSON.parse(await readFile(sessionFile(n), "utf8")) }); return out; };
 const loadCatalog = async () => loadJson(CATALOG_FILE, []);
 const saveCatalog = async (c) => saveJson(CATALOG_FILE, c);
@@ -530,7 +536,7 @@ const main = async () => {
       const taken = new Set((await savedSessions()).filter((s) => s.name !== SESSION_NAME).map((s) => s.url));
       for (const r of d.runtimes) {
         if (taken.has(r.url.replace(/\/+$/, ""))) continue;
-        if (await probe(r.url, token)) { url = r.url; console.error(`found runtime published ${r.started} (${r.gpu}) in ${d.repo}`); break; }
+        if (await probe(r.url, token) || (d.relay && await probeFresh(r.url, token))) { url = r.url; console.error(`found runtime published ${r.started} (${r.gpu}) in ${d.repo}`); break; }
         await retireRuntime(d, r.file);
       }
       if (!url) die(d.runtimes.length ? "connect: the published runtimes no longer answer (retired them). Start one: node colab.mjs start, then connect again." : `connect: no runtime published in ${d.repo}. Start one: open the notebook, pick L4, Run all, wait ~2 min, then \`connect\` again.`, 1);
