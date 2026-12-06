@@ -20,6 +20,14 @@ test("a queued command is handed over exactly once, on the next report", () => {
   assert.throws(() => command(rec, "keep", { minutes: 0 }));
 });
 
+test("a new runtime under an old name starts with no queued commands", () => {
+  const { rec } = beat(undefined, { ...body, started: "t1" }, 100);
+  const queued = command(rec, "release");
+  assert.deepEqual(beat(queued, { ...body, started: "t2" }, 200).commands, []);
+  assert.equal(beat(queued, { ...body, started: "t2" }, 200).rec.first_seen, 200);
+  assert.deepEqual(beat(queued, { ...body, started: "t1" }, 200).commands, [{ type: "release" }]);
+});
+
 test("the list counts the lease down and marks silence as stale, then forgets", () => {
   const { rec } = beat(undefined, body, 100);
   assert.deepEqual([view("w", rec, 130).state, view("w", rec, 130).lease_left_s], ["live", 1770]);
