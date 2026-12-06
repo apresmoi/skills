@@ -6,13 +6,13 @@
 <title>Work tracker</title>
 <style>
   :root {
-    --bg: #fbfaf7; --ink: #22211f; --mute: #8a867d; --line: #d9d5cb;
+    --bg: #fbfaf7; --ink: #22211f; --mute: #8a867d; --line: #d9d5cb; --soft: #f1efe9;
     --planned: #a8a39a; --next: #7a4fd1; --working: #1f6feb; --paused: #9a6700;
     --waiting: #bc4c00; --stopped: #57606a; --dropped: #c4333d; --done: #2a7d45;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0f0f0e; --ink: #d6d3cb; --mute: #77736b; --line: #2b2a27;
+      --bg: #0f0f0e; --ink: #d6d3cb; --mute: #77736b; --line: #2b2a27; --soft: #181816;
       --planned: #5c5952; --next: #b08cf0; --working: #6aa9f5; --paused: #c9982e;
       --waiting: #e08a4a; --stopped: #868d96; --dropped: #e5756d; --done: #57b26b;
     }
@@ -23,55 +23,86 @@
     font: 12.5px/1.65 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
     -webkit-font-smoothing: antialiased;
   }
-  main { max-width: 900px; margin: 0 auto; }
+  main { max-width: 940px; margin: 0 auto; }
   h1 { font-size: 13px; font-weight: 600; margin: 0; }
-  h2 {
-    display: flex; align-items: center; gap: 10px; margin: 0 0 6px;
-    font-size: 11px; font-weight: 400; color: var(--mute); letter-spacing: 0.06em; text-transform: lowercase;
-  }
-  h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  header { border: 1px solid var(--line); padding: 12px 14px; margin-bottom: 18px; }
   .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; }
-  .fresh { color: var(--mute); }
+  .top .percent { margin-left: auto; }
+  .mute { color: var(--mute); }
   .bar { height: 1px; background: var(--line); }
   .bar i { display: block; height: 1px; background: var(--done); box-shadow: 0 0 0 0.5px var(--done); transition: width 0.4s; }
-  .overall { margin: 10px 0 6px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 0 16px; color: var(--mute); margin-bottom: 26px; }
+  .overall { margin: 10px 0 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0 18px; color: var(--mute); }
+  .chips span::before { content: attr(data-mark) " "; color: var(--tone); }
   .chips b { color: var(--ink); font-weight: 400; }
+
+  nav { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
+  button { all: unset; cursor: pointer; }
+  nav button { padding: 4px 14px; color: var(--mute); border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; }
+  nav button.on { color: var(--ink); border-color: var(--line); background: var(--bg); }
+  nav input {
+    all: unset; margin-left: auto; width: 26ch; max-width: 50%; padding: 4px 0; color: var(--ink);
+  }
+  nav input::placeholder { color: var(--mute); }
+  #view { border: 1px solid var(--line); border-top: 0; padding: 6px 14px 10px; overflow-x: auto; }
+
   .dot { flex: none; width: 2ch; color: var(--tone); }
-  .focus { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px 28px; margin-bottom: 26px; }
-  .focus h2 { color: var(--tone); }
-  .item { display: flex; align-items: baseline; }
-  .empty { color: var(--mute); }
-  .tree { margin-bottom: 26px; overflow-x: auto; }
   ul { list-style: none; margin: 0; padding: 0; }
   ul ul { margin-left: 0.5ch; padding-left: 2.5ch; border-left: 1px solid var(--line); }
   li { position: relative; }
+  .roots > li { padding: 6px 0; }
+  .roots > li + li { border-top: 1px solid var(--line); }
   ul ul > li::before {
     content: ""; position: absolute; left: -2.5ch; top: 0.85em; width: 1.8ch; height: 1px; background: var(--line);
   }
   ul ul > li:last-child::after {
     content: ""; position: absolute; left: calc(-2.5ch - 1px); top: calc(0.85em + 1px); bottom: 0; width: 1px; background: var(--bg);
   }
-  .node { display: flex; align-items: baseline; min-width: 260px; }
-  .text { min-width: 0; flex: 1; }
-  .note { color: var(--mute); }
-  .node .note, .row .note { display: inline; margin-left: 1.5ch; }
-  .share { display: inline-flex; align-items: center; gap: 1ch; width: 16ch; margin-left: 1.5ch; color: var(--mute); vertical-align: baseline; }
+  .node { display: flex; align-items: baseline; gap: 0; min-width: 300px; cursor: pointer; }
+  .node:hover, .fold:hover { background: var(--soft); }
+  .text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note { color: var(--mute); margin-left: 1.5ch; }
+  .meta { flex: none; margin-left: 2ch; color: var(--mute); white-space: nowrap; }
+  .meta .state { color: var(--tone); }
+  .meta a, .detail a { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+  .share { display: inline-flex; align-items: center; gap: 1ch; width: 14ch; margin-left: 1.5ch; color: var(--mute); }
   .share .bar { flex: 1; }
   .closed > .node .title { color: var(--mute); }
   .gone > .node .title { text-decoration: line-through; text-decoration-thickness: 1px; }
+  .fold { display: block; color: var(--mute); }
+  .detail {
+    margin: 2px 0 6px 2ch; padding: 6px 10px; border-left: 1px solid var(--line); background: var(--soft);
+    white-space: normal;
+  }
+  .detail .desc { margin-bottom: 4px; }
+  .kv { display: grid; grid-template-columns: 10ch 1fr; color: var(--mute); }
+  .kv span:nth-child(even) { color: var(--ink); overflow-wrap: anywhere; }
   .row { display: grid; grid-template-columns: 19ch 2ch 1fr; align-items: baseline; }
-  .row time, .row .text { color: var(--mute); }
+  .row time, .row .line { color: var(--mute); }
   .row .title { color: var(--ink); }
-  @media (max-width: 520px) { .row { grid-template-columns: 2ch 1fr; } .row time { display: none; } }
+  .empty { color: var(--mute); padding: 6px 0; }
+  @media (max-width: 560px) { .row { grid-template-columns: 2ch 1fr; } .row time, .note { display: none; } }
 </style>
 </head>
 <body>
-<main id="page"></main>
+<main>
+  <header id="summary"></header>
+  <nav>
+    <button data-tab="tree">work tree</button>
+    <button data-tab="history">history</button>
+    <input id="search" type="search" placeholder="/ search" autocomplete="off" spellcheck="false">
+  </nav>
+  <div id="view"></div>
+</main>
 <script>
-const GLYPH = { planned: "·", next: "→", working: "▶\uFE0E", paused: "‖", waiting: "◷", stopped: "■", dropped: "✕", done: "✓" };
-const FOCUS = [["working", "Now"], ["next", "Next"], ["waiting", "Waiting on you"]];
+const GLYPH = { planned: "·", next: "→", working: "▶︎", paused: "‖", waiting: "◷", stopped: "■", dropped: "✕", done: "✓" };
+const LABEL = { waiting: "waiting on you" };
+const CLOSED = new Set(["done", "dropped"]);
+const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "pr"];
 const REFRESH_MS = 3000;
+const FOLD_FROM = 2;
+const ui = { tab: "tree", query: "", runs: new Set(), tasks: new Set() };
+let data = null;
 
 function el(tag, name, ...kids) {
   const node = document.createElement(tag);
@@ -80,11 +111,13 @@ function el(tag, name, ...kids) {
   return node;
 }
 
-function dot(status) {
-  const node = el("span", "dot", GLYPH[status]);
+function tone(node, status) {
   node.style.setProperty("--tone", `var(--${status})`);
-  node.title = status;
   return node;
+}
+
+function dot(status) {
+  return tone(el("span", "dot", GLYPH[status]), status);
 }
 
 function bar(share) {
@@ -97,18 +130,38 @@ function when(ts) {
   return new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+function span(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
+  return `${Math.floor(hours / 24)}d${hours % 24}h`;
+}
+
+function link(pr) {
+  if (!/^https?:\/\//.test(pr)) return pr;
+  const number = pr.match(/\/(\d+)\/?$/);
+  const anchor = el("a", "", number ? `#${number[1]}` : "pr");
+  anchor.href = pr;
+  anchor.target = "_blank";
+  anchor.rel = "noopener";
+  anchor.onclick = (event) => event.stopPropagation();
+  return anchor;
+}
+
 // Replay the history into the current state of every task, in creation order.
 function fold(events) {
   const tasks = new Map();
   for (const event of events) {
     if (!event.id) continue;
     if (!tasks.has(event.id)) {
-      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kids: [] });
+      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kids: [], log: [] });
     }
     const task = tasks.get(event.id);
-    for (const field of ["title", "parent", "status", "progress", "note"]) {
-      if (event[field] != null) task[field] = event[field];
-    }
+    for (const field of FIELDS) if (event[field] != null) task[field] = event[field];
+    if (event.status === "working" && !task.started) task.started = event.ts;
+    if (event.status) task.ended = event.status === "working" ? null : event.ts;
+    task.log.push(event);
   }
   const roots = [];
   for (const task of tasks.values()) {
@@ -129,93 +182,166 @@ function share(task) {
     const all = leaves(task);
     return all.length ? { done: all.filter((leaf) => leaf.status === "done").length, all: all.length } : null;
   }
-  return task.progress != null && task.status !== "done" ? { percent: task.progress } : null;
+  return task.progress != null ? { percent: task.progress } : null;
+}
+
+function took(task) {
+  if (!task.started) return null;
+  const end = task.ended ? new Date(task.ended) : task.status === "working" ? new Date() : null;
+  return end ? span(end - new Date(task.started)) : null;
+}
+
+function settled(task) {
+  return CLOSED.has(task.status) && task.kids.every(settled);
+}
+
+function hit(task) {
+  const text = [task.id, task.title, task.note, task.desc, task.agent, task.pr, task.status].join(" ").toLowerCase();
+  return text.includes(ui.query);
+}
+
+function shown(task) {
+  return !ui.query || hit(task) || task.kids.some(shown);
+}
+
+function toggle(set, key) {
+  set.has(key) ? set.delete(key) : set.add(key);
+  render();
+}
+
+function detail(task) {
+  const rows = [["id", task.id], ["status", LABEL[task.status] || task.status], ["agent", task.agent],
+    ["started", task.started && when(task.started)], ["took", took(task)], ["pr", task.pr && link(task.pr)]];
+  const box = el("div", "detail", task.desc ? el("div", "desc", task.desc) : null);
+  for (const [key, value] of rows) if (value) box.append(el("div", "kv", el("span", "", key), el("span", "", value)));
+  for (const event of task.log) {
+    if (event.note) box.append(el("div", "kv", el("span", "", when(event.ts).split(", ").pop()), el("span", "", event.note)));
+  }
+  return box;
 }
 
 function branch(task) {
-  const text = el("div", "text",
-    el("span", "title", task.title), task.note ? el("span", "note", task.note) : null);
-  text.title = `${task.id} · ${task.status}`;
-  const closed = task.status === "done" || task.status === "dropped";
+  const closed = CLOSED.has(task.status);
+  const text = el("div", "text", el("span", "title", task.title), task.note ? el("span", "note", task.note) : null);
   const part = closed ? null : share(task);
-  if (part) {
-    const label = part.all ? `${part.done}/${part.all}` : `${part.percent}%`;
-    text.append(el("div", "share", bar(part.all ? part.done / part.all : part.percent / 100), label));
-  }
-  const item = el("li", `${closed ? "closed" : ""} ${task.status === "dropped" ? "gone" : ""}`,
-    el("div", "node", dot(task.status), text));
-  if (task.kids.length) item.append(el("ul", "", ...task.kids.map(branch)));
+  const meter = part
+    ? el("span", "share", bar(part.all ? part.done / part.all : part.percent / 100), part.all ? `${part.done}/${part.all}` : `${part.percent}%`)
+    : null;
+  const facts = [];
+  if (!closed && task.status !== "planned") facts.push(tone(el("span", "state", LABEL[task.status] || task.status), task.status));
+  if (task.agent && !closed) facts.push(task.agent);
+  if (took(task)) facts.push(took(task));
+  if (task.pr) facts.push(link(task.pr));
+  const meta = el("span", "meta");
+  facts.forEach((fact, index) => meta.append(index ? " · " : "", fact));
+  const node = el("div", "node", dot(task.status), text, meter, meta);
+  node.onclick = () => toggle(ui.tasks, task.id);
+  const item = el("li", `${closed ? "closed" : ""} ${task.status === "dropped" ? "gone" : ""}`, node);
+  if (ui.tasks.has(task.id)) item.append(detail(task));
+  const kids = list(task.kids, task.id);
+  if (kids.length) item.append(el("ul", "", ...kids));
   return item;
 }
 
+// Runs of finished siblings fold into one line that opens on click.
+function list(tasks, parent) {
+  const items = [];
+  let run = [];
+  const flush = () => {
+    if (run.length < FOLD_FROM || ui.query) {
+      items.push(...run.map(branch));
+    } else {
+      const key = `${parent}:${run[0].id}`;
+      const open = ui.runs.has(key);
+      const done = run.filter((task) => task.status === "done").length;
+      const parts = [done && `✓ ${done} done`, run.length - done && `✕ ${run.length - done} dropped`].filter(Boolean);
+      const line = el("button", "fold", `${open ? "▾" : "▸"} [${parts.join(", ")}]`);
+      line.onclick = () => toggle(ui.runs, key);
+      items.push(el("li", "", line));
+      if (open) items.push(...run.map(branch));
+    }
+    run = [];
+  };
+  for (const task of tasks.filter(shown)) {
+    if (settled(task)) { run.push(task); continue; }
+    flush();
+    items.push(branch(task));
+  }
+  flush();
+  return items;
+}
+
 function story(event, known) {
-  if (event.project) return `Tracker started for ${event.project}`;
+  if (event.project) return `tracker started for ${event.project}`;
   const parts = [];
   if (!known.has(event.id)) {
-    parts.push(event.parent ? `added, branching from ${event.parent}` : "added");
+    parts.push(event.parent ? `added under ${event.parent}` : "added");
     known.add(event.id);
   } else if (event.status) {
-    parts.push(`is now ${event.status}`);
+    parts.push(`is now ${LABEL[event.status] || event.status}`);
   }
   if (event.progress != null) parts.push(`${event.progress}%`);
+  if (event.agent) parts.push(`by ${event.agent}`);
   return parts.join(", ");
 }
 
-function render(data) {
+function render() {
   const { tasks, roots } = fold(data.events);
   const all = [...tasks.values()];
-  const live = all.flatMap((task) => (task.kids.length || task.status === "dropped" ? [] : [task]));
+  const live = all.filter((task) => !task.kids.length && task.status !== "dropped");
   const done = live.filter((task) => task.status === "done").length;
   const last = data.events.at(-1);
   document.title = `${data.name} tracker`;
 
   const chips = el("div", "chips", ...Object.keys(GLYPH).map((status) => {
     const count = all.filter((task) => task.status === status).length;
-    return count ? el("span", "", el("b", "", String(count)), ` ${status}`) : null;
+    if (!count) return null;
+    const chip = tone(el("span", "", el("b", "", String(count)), ` ${LABEL[status] || status}`), status);
+    chip.dataset.mark = GLYPH[status];
+    return chip;
   }));
+  document.getElementById("summary").replaceChildren(
+    el("div", "top", el("h1", "", data.name), el("span", "mute", last ? `updated ${when(last.ts)}` : ""),
+      el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
+    el("div", "overall", bar(live.length ? done / live.length : 0)), chips);
 
-  const focus = el("div", "focus", ...FOCUS.map(([status, label]) => {
-    const box = el("section", "", el("h2", "", label.toLowerCase()));
-    box.style.setProperty("--tone", `var(--${status})`);
-    const mine = all.filter((task) => task.status === status && !task.kids.some((kid) => kid.status === status));
-    if (!mine.length) box.append(el("div", "empty", "Nothing here"));
-    for (const task of mine) {
-      box.append(el("div", "item", dot(status), el("div", "text",
-        el("div", "title", task.title), task.note ? el("div", "note", task.note) : null)));
-    }
-    return box;
-  }));
-
+  for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
+  const view = document.getElementById("view");
+  if (ui.tab === "tree") {
+    const items = list(roots, "");
+    view.replaceChildren(items.length ? el("ul", "roots", ...items) : el("div", "empty", "nothing matches"));
+    return;
+  }
   const known = new Set();
   const rows = data.events.map((event) => {
     const task = tasks.get(event.id);
-    const line = el("div", "text",
-      task ? el("span", "title", task.title) : null, task ? " " : null, story(event, known),
-      event.note ? el("span", "note", event.note) : null);
-    return el("div", "row", el("time", "", when(event.ts)), event.status ? dot(event.status) : el("span"), line);
-  }).reverse();
-
-  document.getElementById("page").replaceChildren(
-    el("div", "top", el("h1", "", data.name),
-      el("span", "fresh", last ? `updated ${when(last.ts)}` : ""),
-      el("span", "fresh", `${done} of ${live.length} done`)),
-    el("div", "overall", bar(live.length ? done / live.length : 0)),
-    chips, focus,
-    el("section", "tree", el("h2", "", "Work tree"),
-      roots.length ? el("ul", "", ...roots.map(branch)) : el("div", "empty", "No tasks yet")),
-    el("section", "", el("h2", "", "History"), ...rows));
+    const text = story(event, known);
+    const found = !ui.query || [task?.title, event.id, event.note, text].join(" ").toLowerCase().includes(ui.query);
+    return found && el("div", "row", el("time", "", when(event.ts)), event.status ? dot(event.status) : el("span"),
+      el("div", "line", task ? el("span", "title", task.title) : null, task ? " " : null, text,
+        event.note ? el("span", "note", event.note) : null));
+  }).filter(Boolean).reverse();
+  view.replaceChildren(...(rows.length ? rows : [el("div", "empty", "nothing matches")]));
 }
 
+for (const button of document.querySelectorAll("nav button")) {
+  button.onclick = () => { ui.tab = button.dataset.tab; render(); };
+}
+const search = document.getElementById("search");
+search.oninput = () => { ui.query = search.value.trim().toLowerCase(); render(); };
+document.onkeydown = (event) => {
+  if (event.key === "/" && document.activeElement !== search) { event.preventDefault(); search.focus(); }
+};
+
 // A script tag reloads the data from disk, so the page works straight from a file with no server.
-let seen = "";
+// Every reload redraws, which also keeps running times current.
 function refresh() {
   const tag = document.createElement("script");
   tag.src = `events.js?t=${Date.now()}`;
   tag.onload = () => {
     tag.remove();
-    const data = window.TRACKER;
-    const mark = `${data.events.length}:${data.events.at(-1)?.ts}`;
-    if (mark !== seen) { seen = mark; render(data); }
+    data = window.TRACKER;
+    if (!window.getSelection().toString()) render();
   };
   tag.onerror = () => tag.remove();
   document.head.append(tag);

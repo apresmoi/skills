@@ -13,6 +13,7 @@ GLYPH = {
     "planned": "·", "next": "→", "working": "▶", "paused": "⏸",
     "waiting": "⏳", "stopped": "⏹", "dropped": "✗", "done": "✓",
 }
+FIELDS = ("title", "parent", "status", "progress", "note", "desc", "agent", "pr")
 DIR = ".tracker"
 PAGE = Path(__file__).resolve().parent.parent / "assets" / "index.html"
 
@@ -44,7 +45,7 @@ def fold(events):
             {"id": event["id"], "title": event["id"], "parent": None, "status": "planned",
              "progress": None, "note": None, "created": event["ts"]},
         )
-        for field in ("title", "parent", "status", "progress", "note"):
+        for field in FIELDS:
             if event.get(field) is not None:
                 task[field] = event[field]
         task["updated"] = event["ts"]
@@ -99,13 +100,13 @@ def init(root, name=None):
     return tracker, fresh, exclude(root)
 
 
-def add(tracker, task, title, parent=None, status="planned", note=None):
+def add(tracker, task, title, parent=None, status="planned", **fields):
     tasks = fold(read(tracker))
     if task in tasks:
         fail(f"task `{task}` already exists; use `set` or `note`")
     if parent and parent not in tasks:
         fail(f"parent `{parent}` does not exist")
-    return append(tracker, id=task, title=title, parent=parent, status=status, note=note)
+    return append(tracker, id=task, title=title, parent=parent, status=status, **fields)
 
 
 def change(tracker, task, **fields):
@@ -149,6 +150,10 @@ def main():
     tell.add_argument("id")
     tell.add_argument("note")
     tell.add_argument("--progress", type=int, choices=range(0, 101), metavar="0-100")
+    for command in (new, move, tell):
+        command.add_argument("--desc", help="what the task entails")
+        command.add_argument("--agent", help="who is doing it")
+        command.add_argument("--pr", help="pull request that delivered it")
     commands.add_parser("show", help="print the task tree")
     args = parser.parse_args()
 
@@ -159,12 +164,13 @@ def main():
         print("ignored through .git/info/exclude" if ignored else "not a git repo, nothing to ignore")
         return
     tracker = find(here)
+    extra = {key: getattr(args, key, None) for key in ("desc", "agent", "pr")}
     if args.command == "add":
-        add(tracker, args.id, args.title, args.parent, args.status, args.note)
+        add(tracker, args.id, args.title, args.parent, args.status, note=args.note, **extra)
     elif args.command == "set":
-        change(tracker, args.id, status=args.status, note=args.note, progress=args.progress)
+        change(tracker, args.id, status=args.status, note=args.note, progress=args.progress, **extra)
     elif args.command == "note":
-        change(tracker, args.id, note=args.note, progress=args.progress)
+        change(tracker, args.id, note=args.note, progress=args.progress, **extra)
     print(show(tracker))
 
 
