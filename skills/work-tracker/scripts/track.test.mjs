@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, test } from "node:test";
-import { add, change, fold, init, read, tokens, usage } from "./track.mjs";
+import { add, answer, ask, asking, change, fold, init, read, tokens, usage } from "./track.mjs";
 
 let root;
 let tracker;
@@ -72,4 +72,51 @@ test("agent sessions are summed once per reply, split by main and subagent", () 
   assert.deepEqual([pick("codex", "main").input, pick("codex", "main").cached, pick("codex", "main").model], [10, 40, "gpt-x"]);
   assert.equal(found.rows.length, 3);
   assert.equal(found.limits[0].used, 26);
+});
+
+test("a question waits for its answer and ends when the status changes", () => {
+  add(tracker, "a", "First", { status: "working" });
+  add(tracker, "b", "Second");
+  ask(tracker, "a", "Which way?", ["left", "right"]);
+  ask(tracker, "b", "Anything else?");
+  assert.deepEqual(asking(fold(read(tracker))).map((task) => task.id), ["a", "b"]);
+  assert.throws(() => answer(tracker, [{ id: "a", choice: "up" }]));
+  assert.throws(() => answer(tracker, [{ id: "b", text: " " }]));
+  assert.throws(() => answer(tracker, [{ id: "a", choice: "left" }, { id: "missing", text: "x" }]));
+  const before = read(tracker).length;
+  assert.deepEqual(answer(tracker, [{ id: "a", choice: "left", text: "slowly" }]), ["a: Which way? -> left; slowly"]);
+  assert.equal(read(tracker).length, before + 1);
+  let task = fold(read(tracker)).get("a");
+  assert.deepEqual([task.status, task.answer], ["waiting", { choice: "left", text: "slowly" }]);
+  assert.deepEqual(asking(fold(read(tracker))).map((each) => each.id), ["b"]);
+  assert.throws(() => answer(tracker, [{ id: "a", choice: "right" }]));
+  change(tracker, "a", { status: "working" });
+  task = fold(read(tracker)).get("a");
+  assert.deepEqual([task.ask, task.answer], [undefined, undefined]);
+});
+
+test("the inbox takes one post with the right token, prints the answers and exits", async () => {
+  add(tracker, "a", "First");
+  ask(tracker, "a", "Ship it?", ["yes", "no"]);
+  const child = spawn(process.execPath, [new URL("./track.mjs", import.meta.url).pathname, "inbox"], { cwd: root });
+  let out = "";
+  child.stdout.on("data", (chunk) => { out += chunk; });
+  const exited = new Promise((resolve) => child.on("exit", resolve));
+  const file = path.join(tracker, "inbox.js");
+  for (let tries = 0; !fs.existsSync(file) && tries < 100; tries++) await new Promise((wait) => setTimeout(wait, 50));
+  const { port, token } = JSON.parse(fs.readFileSync(file, "utf8").replace(/^[^=]*=\s*/, "").replace(/;\s*$/, ""));
+  const post = (body) => fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
+  const wrong = await post({ token: "nope", answers: [{ id: "a", choice: "yes" }] });
+  assert.equal(wrong.status, 403);
+  assert.equal(wrong.headers.get("access-control-allow-origin"), "*");
+  assert.equal((await post({ token, answers: [{ id: "a", choice: "maybe" }] })).status, 400);
+  assert.equal((await post({ token, answers: [{ id: "a", choice: "yes", text: "today" }] })).status, 200);
+  assert.equal(await exited, 0);
+  assert.equal(out, "a: Ship it? -> yes; today\n");
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(fold(read(tracker)).get("a").answer, { choice: "yes", text: "today" });
+});
+
+test("the inbox refuses to wait when nothing is asked", () => {
+  assert.throws(() => execFileSync(process.execPath, [new URL("./track.mjs", import.meta.url).pathname, "inbox"], { cwd: root, stdio: "pipe" }));
 });
