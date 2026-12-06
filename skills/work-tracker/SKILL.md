@@ -102,6 +102,8 @@ such as API calls, remote jobs or other tools.
 - Notes are short facts. Never put secrets or private data in them.
 - Write for a skim, never a paragraph. A `waiting` task reads: TLDR line, one bullet per option in
   plain words (what it does), then the decision needed. Prefer `T ask` with `--options` for choices.
+- Every `T ask` gets a `--desc` the owner can decide from with no other context: what it is, what each
+  option changes, and your pick with its reason, in plain words. The page shows it under the question.
 - When a task waits on the owner with a question, keep `T inbox` running as a background command.
   Its exit brings the answers. Act on them, change the task's status, and start it again while questions remain.
 
