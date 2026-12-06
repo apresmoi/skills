@@ -51,26 +51,33 @@
   .ask .go { display: block; width: 100%; padding: 1px 0; }
   .ask .go::before { content: "› "; color: var(--waiting); }
   .ask .go:hover, .ask .choices button:hover { background: var(--soft); }
-  .ask .q { padding-left: 2ch; }
-  .ask .choices { display: flex; flex-wrap: wrap; gap: 0 2ch; }
-  .ask .choices button { color: var(--mute); padding: 0 0.5ch; }
+  .ask .q { padding-left: 2ch; margin-top: 10px; max-width: 76ch; }
+  .ask .from { display: block; color: var(--mute); font-size: 11.5px; padding: 0; margin-top: 10px; }
+  .ask .from:hover { color: var(--ink); }
+  .ask .text { color: var(--ink); font-weight: 600; font-size: 14px; margin: 2px 0 10px; }
+  .ask .why p { margin: 0 0 6px; color: var(--mute); line-height: 1.5; }
+  .ask .why b { color: var(--ink); font-weight: 600; }
+  .ask .why .pick { margin: 10px 0 4px; padding: 4px 10px; color: var(--ink); background: var(--soft); border-left: 3px solid var(--waiting); }
+  .ask .choices { display: flex; flex-wrap: wrap; gap: 8px 2ch; margin: 14px 0 8px; }
+  .ask .choices button { color: var(--mute); padding: 2px 0.75ch; border: 1px solid var(--line); }
+  .ask .choices button.best { border-color: var(--waiting); }
+  .ask .choices button .tag { margin-left: 1ch; font-size: 11px; color: var(--waiting); }
   .ask .choices button::before { content: "○ "; }
   .ask .choices button.on { color: var(--ink); }
   .ask .choices button.on::before { content: "● "; color: var(--waiting); }
   .ask input {
-    all: unset; display: block; width: 100%; margin: 2px 0 6px; padding: 2px 0; color: var(--ink); border-bottom: 1px solid var(--line);
+    all: unset; display: block; width: 100%; margin: 6px 0 10px; padding: 4px 0; color: var(--ink); border-bottom: 1px solid var(--line);
   }
   .ask input::placeholder { color: var(--mute); }
   .ask input:focus { border-bottom-color: var(--waiting); }
   .ask .done { color: var(--mute); padding: 1px 0; }
   .ask .done::before { content: "✓ "; color: var(--done); }
-  .ask .steps { display: flex; gap: 2ch; margin-top: 4px; color: var(--mute); }
+  .ask .steps { display: flex; gap: 2ch; margin-top: 10px; color: var(--mute); }
   .ask .steps button { padding: 0 0.5ch; }
   .ask .steps button:hover { color: var(--ink); background: var(--soft); }
   .ask .steps button:disabled { opacity: 0.35; cursor: default; background: none; }
-  .ask .send { display: inline-block; margin-top: 8px; padding: 1px 1ch; color: var(--bg); background: var(--waiting); font-weight: 600; }
+  .ask .send { display: inline-block; margin-top: 12px; padding: 1px 1ch; color: var(--bg); background: var(--waiting); font-weight: 600; }
   .ask .said { color: var(--mute); }
-  .ask .why { color: var(--mute); white-space: pre-line; margin: 2px 0 6px; max-width: 72ch; }
   .chips .spent { margin-left: auto; font-size: 11.5px; white-space: nowrap; }
   .chips .spent:hover { color: var(--ink); }
   .logo { display: inline-block; width: 1.15em; height: 1.15em; margin-right: 0.7ch; vertical-align: -0.2em; text-align: center; }
@@ -481,10 +488,30 @@ function sendLabel(count) {
   return `send answers (${count})${inbox ? "" : " · the agent is not listening yet"}`;
 }
 
+// The explanation, one paragraph a line: "Label: text" labels go bold, "My pick" stands out.
+function explain(desc) {
+  return el("div", "why", ...desc.split("\n").filter((row) => row.trim()).map((row) => {
+    const label = /^([^:]{1,24}):\s+(.*)$/.exec(row);
+    const pick = label && /^my pick$/i.test(label[1]);
+    return label ? el("p", pick ? "pick" : "", el("b", "", `${label[1]}: `), label[2]) : el("p", "", row);
+  }));
+}
+
+// The option the explanation's "My pick:" line starts with, if any.
+function recommended(task) {
+  const row = (task.desc || "").split("\n").find((each) => /^my pick:/i.test(each.trim()));
+  const text = row?.replace(/^my pick:\s*/i, "").toLowerCase() ?? "";
+  const lead = (option) => option.toLowerCase().split(/\s+/).slice(0, 2).join(" ");
+  return task.ask.options.find((option) => text.startsWith(option.toLowerCase()))
+    ?? task.ask.options.find((option) => text.startsWith(lead(option)));
+}
+
 function question(task, index, total, title) {
   const draft = () => drafts[key(task)] || {};
+  const best = recommended(task);
   const choices = el("div", "choices", ...task.ask.options.map((option, number) => {
-    const pick = el("button", draft().choice === option ? "on" : "", option);
+    const pick = el("button", `${draft().choice === option ? "on" : ""} ${option === best ? "best" : ""}`, option,
+      option === best ? el("span", "tag", "my pick") : null);
     if (number < 9) pick.title = `press ${number + 1}`;
     pick.onclick = () => choose(task, option);
     return pick;
@@ -511,7 +538,7 @@ function question(task, index, total, title) {
   return [
     el("div", "steps", step("‹ prev", index - 1, index === 0), el("span", "", `${index + 1} of ${total}`), step("next ›", index + 1, index === total - 1)),
     title,
-    el("div", "q", el("div", "", task.ask.question), task.desc ? el("div", "why", task.desc) : null,
+    el("div", "q", el("div", "text", task.ask.question), task.desc ? explain(task.desc) : null,
       task.ask.options.length ? choices : null, input),
   ];
 }
@@ -577,10 +604,16 @@ function render() {
     };
     return go;
   };
+  const context = (task) => {
+    const go = line(task);
+    go.className = "from";
+    go.replaceChildren(task.parent ? `${tasks.get(task.parent)?.title ?? task.parent} › ${task.title}` : task.title);
+    return go;
+  };
   const ask = asks.length || answered.length ? el("div", "ask",
     asks.length ? el("div", "head", `${GLYPH.waiting} ${asks.length} waiting on you`) : null,
     ...asks.filter((task) => !task.ask).map(line),
-    ...(open.length ? question(open[at], at, open.length, line(open[at])) : []),
+    ...(open.length ? question(open[at], at, open.length, context(open[at])) : []),
     ...answered.map((task) => el("div", "done", `${task.title}: ${said(task.answer)}`, el("span", "note", "answered, waiting on the agent"))),
     open.length ? sendButton : null,
     ui.said ? el("div", "said", ui.said) : null) : null;
