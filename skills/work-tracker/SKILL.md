@@ -81,6 +81,21 @@ T promote fast-preview --status next --note "picked for next sprint"   # moves i
 T prune old-spark --note "too niche for now"                           # hides into the pruned drawer
 ```
 
+On the Wishlist tab, clicking `Discuss` queues the idea straight to whichever active agent session wakes next (without promoting or pruning it) so you can talk through tradeoffs first.
+
+## Architecture map & code tree
+
+The `Arch` tab renders a live, language-agnostic dependency graph, hierarchical code tree, and issue list (circular loops, boundary rule warnings, hotspots, active worktrees, worktree overlaps, and live agent file activity) on demand from the local hub without bloating `.tracker/events.js`.
+
+```bash
+T arch                                         # print files, LOC, imports, loops, worktrees
+T arch --level packages                        # aggregate by package / top folder
+T arch --from-depcruise depcruise.json         # import dependency-cruiser JSON into .tracker/arch.json
+T arch --import custom-arch.json               # load semantic layers, rules, or custom edges
+```
+
+By default, `arch.mjs` scans JS/TS/Astro/Svelte/Vue, Python, Rust, Go, C/C++/Obj-C, and Ruby imports automatically. Any agent can also write `.tracker/arch.json` to add semantic domain layers (`layers: [{ id, label, desc, paths }]`), boundary rules (`rules: [{ name, from, to, severity, comment }]`), or custom analyzer edges (`edges: [{ from, to }]`) for any language or toolchain. Clicking `Ask agent to fix`, `Discuss`, or `+ Wishlist` on any node, loop, or warning queues it durably to the active agent.
+
 `T budget claude 300M` sets a provider's token budget, so the page can show the
 percent of that subscription used. Without a budget it shows each provider's share of the spend.
 

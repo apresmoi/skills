@@ -21,6 +21,7 @@ import {
   serverFile,
   stateDir,
 } from "./store.mjs";
+import { projectArch, scanRepoArch } from "./arch.mjs";
 import { collect } from "./usage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +32,7 @@ const ICONS_DIR = path.join(SKILL_DIR, "assets", "icons");
 const DEFAULT_PORT = 47831;
 const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 60 * 1000);
 const USAGE_TTL_MS = Math.max(1000, Number(process.env.WORK_TRACKER_USAGE_TTL_MS) || 15000);
+const ARCH_TTL_MS = Math.max(2000, Number(process.env.WORK_TRACKER_ARCH_TTL_MS) || 20000);
 const HEARTBEAT_TTL_MS = 30 * 60 * 1000;
 const VERSION = hubVersion(SKILL_DIR);
 const TOKEN = crypto.randomBytes(32).toString("hex");
@@ -142,6 +144,14 @@ function loadUsage(entry) {
   return entry.usage;
 }
 
+function loadArch(entry, { refresh = false } = {}) {
+  const now = Date.now();
+  if (!refresh && entry.arch && now - entry.archAt < ARCH_TTL_MS) return entry.arch;
+  entry.arch = scanRepoArch(entry.tracker, { heartbeats: activeHeartbeats(entry.slug) || [] });
+  entry.archAt = now;
+  return entry.arch;
+}
+
 function ensureEntry(slug) {
   const reg = getRepo(slug);
   if (!reg) {
@@ -161,7 +171,7 @@ function ensureEntry(slug) {
   }
   const cache = new RepoCache(reg.tracker, { maxHistory: 100, maxTaskLog: 30 });
   cache.sync();
-  entry = { slug, tracker: reg.tracker, cache, watcher: null, timer: null, usage: null, usageAt: 0 };
+  entry = { slug, tracker: reg.tracker, cache, watcher: null, timer: null, usage: null, usageAt: 0, arch: null, archAt: 0 };
   try {
     entry.watcher = fs.watch(reg.tracker, (_kind, filename) => {
       if (filename && filename !== "events.jsonl") return;
@@ -305,6 +315,17 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, readEventsPage(entry.tracker, { before, limit }));
     }
 
+    if (req.method === "GET" && sub === "arch") {
+      if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+      const entry = ensureEntry(slug);
+      if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+      const level = url.searchParams.get("level") || "subsystems";
+      const scope = url.searchParams.get("scope") || "";
+      const refresh = url.searchParams.get("refresh") === "1";
+      const scan = loadArch(entry, { refresh });
+      return sendJson(req, res, 200, projectArch(scan, { level, scope }));
+    }
+
     if (req.method === "GET" && sub.startsWith("media/")) {
       if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
       const entry = ensureEntry(slug);
@@ -360,7 +381,10 @@ const server = http.createServer(async (req, res) => {
       const key = sent.thread || sent.agent || "default";
       if (!heartbeats.has(slug)) heartbeats.set(slug, new Map());
       const at = new Date().toISOString();
-      heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent: sent.agent || null, tool: sent.tool || null });
+      const prev = heartbeats.get(slug).get(key);
+      const file = typeof sent.file === "string" && sent.file ? sent.file : (prev?.file || null);
+      heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent: sent.agent || null, tool: sent.tool || null, file });
+      if (file && file !== prev?.file && repos.has(slug)) repos.get(slug).archAt = 0;
       return sendJson(req, res, 200, { ok: true, at });
     } catch (error) {
       return sendJson(req, res, 400, { error: error.message });

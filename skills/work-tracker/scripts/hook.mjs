@@ -109,6 +109,8 @@ async function main() {
     || detectThread(process.env)
     || null;
   const tool = payload?.toolCall?.name || payload?.tool_name || null;
+  const rawArgs = payload?.toolCall?.args || payload?.tool_input || {};
+  const file = rawArgs.file_path || rawArgs.Path || rawArgs.path || rawArgs.target_file || rawArgs.TargetFile || null;
 
   const hub = readServer(process.env);
   if (hub) {
@@ -119,7 +121,7 @@ async function main() {
       await fetch(`http://127.0.0.1:${hub.port}/api/heartbeat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Tracker-Token": hub.token },
-        body: JSON.stringify({ slug, thread, agent, tool }),
+        body: JSON.stringify({ slug, thread, agent, tool, ...(typeof file === "string" ? { file } : {}) }),
         signal: AbortSignal.timeout(150),
       });
     } catch {

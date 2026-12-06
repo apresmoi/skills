@@ -43,6 +43,7 @@ import {
   wakeAt,
   writeOfflineSnapshot,
 } from "./store.mjs";
+import { fromDepcruise, projectArch, scanRepoArch } from "./arch.mjs";
 import { collect } from "./usage.mjs";
 
 export {
@@ -638,6 +639,8 @@ const USAGE = `usage:
   track.mjs serve [--stop]                     start (or stop) the shared local hub and print URLs
   track.mjs hooks [status|install|uninstall] [--agent claude|codex|grok|agy|all]
   track.mjs budget PROVIDER TOKENS             token budget, for the percent used
+  track.mjs arch [--level packages|subsystems|files] [--import FILE] [--from-depcruise FILE]
+                                               inspect or import architecture graph (.tracker/arch.json)
   track.mjs usage                              recount agent session tokens
   track.mjs show                               print the task tree and wishlist
 options: --note TEXT --desc TEXT --agent NAME --model NAME --tokens N --pr URL --progress 0-100 --img FILE --caption TEXT --until DATE --after ID,ID --blocker TEXT --tag TAG
@@ -648,7 +651,7 @@ async function main() {
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread"]
+        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise"]
           .map((name) => [name, { type: "string" }]),
       ),
       all: { type: "boolean" },
@@ -716,6 +719,31 @@ async function main() {
   }
 
   const tracker = find(process.cwd());
+  if (command === "arch") {
+    const depFile = values["from-depcruise"];
+    const impFile = values.import;
+    if (depFile) {
+      const raw = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), depFile), "utf8"));
+      const converted = fromDepcruise(raw);
+      atomicWriteJson(path.join(tracker, "arch.json"), converted);
+      console.log(`imported ${converted.files.length} modules and ${converted.edges.length} edges from dependency-cruiser into .tracker/arch.json`);
+      return;
+    }
+    if (impFile) {
+      const raw = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), impFile), "utf8"));
+      atomicWriteJson(path.join(tracker, "arch.json"), { generatedAt: new Date().toISOString(), ...raw });
+      console.log("imported architecture config into .tracker/arch.json");
+      return;
+    }
+    const scan = scanRepoArch(tracker);
+    const view = projectArch(scan, { level: values.level || "subsystems", scope: values.scope || "" });
+    const langs = view.languages.slice(0, 4).map((l) => `${l.lang} ${l.loc}`).join(", ");
+    console.log(`${view.totalFiles} files, ${view.totalLoc} LOC, ${view.totalEdges} internal imports (${langs || "no code"})`);
+    console.log(`${view.nodes.length} ${view.level}, ${view.edges.length} links, ${view.cycles.length} loops (${view.fileCyclesCount} file loops), ${view.violations.length} rule warnings, ${view.worktrees.length} worktree(s)`);
+    for (const c of view.cycles) console.log(`  loop: ${c.join(" -> ")} -> ${c[0]}`);
+    for (const v of view.violations.slice(0, 8)) console.log(`  rule [${v.rule}]: ${v.from} -> ${v.to}`);
+    return;
+  }
   if (command === "drain" && !rest.length) {
     for (const line of drain(tracker, { thread: values.thread, all: Boolean(values.all) })) console.log(line);
     return;
