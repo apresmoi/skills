@@ -65,6 +65,14 @@ Time is measured for you: from the first `working` to the status that ends it.
 | `dropped` | Abandoned, with the reason in the note |
 | `done` | Finished and verified |
 
+## Agent tokens are counted for you
+
+Every recorded event also recounts what coding agents spent in this project since the
+tracker started, read from their own session logs on this machine (Claude Code and Codex).
+Only counts are copied into `.tracker/usage.js`; prompts and replies are never read out.
+`T usage` recounts on demand. Use `--tokens` only for work those logs cannot see,
+such as API calls, remote jobs or other tools.
+
 ## Rules
 
 - Never edit or delete rows in `events.jsonl`. A correction is a new row.
@@ -87,6 +95,7 @@ Time is measured for you: from the first `working` to the status that ends it.
   Click a task to read its description and notes.
 - History tab: every event, newest first, one line each with model and tokens.
   Click a row for the full note and where the task sits in the tree.
-- A search box filters both tabs (press `/`).
+- Spending tab: tokens per model, split into main chat and subagents, plus tokens reported by tasks.
+- A search box filters the tree and the history (press `/`).
 
 Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.
