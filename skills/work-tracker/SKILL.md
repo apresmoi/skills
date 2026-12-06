@@ -13,17 +13,19 @@ track.mjs --append-->  .tracker/events.jsonl   (the history, only ever grows)
                  \-->  .tracker/events.js      (same rows, rebuilt for the page)
                        .tracker/index.html     (reloads events.js every 3 s)
                        .tracker/icons/         (provider logos for the page)
+                       .tracker/media/         (optional visual captures attached to tasks)
                        .tracker/inbox.js       (only while `inbox` waits for answers)
 ```
 
-`T` below means `node ~/.claude/skills/work-tracker/scripts/track.mjs`.
+`T` below means `node ~/.agents/skills/work-tracker/scripts/track.mjs` (or `~/.claude/skills/work-tracker/scripts/track.mjs`).
 Run it from anywhere inside the project.
 
 ## Start a tracker
 
 ```bash
-T init --name "My project"     # creates .tracker/, adds it to .git/info/exclude
-open .tracker/index.html       # plain file, no server
+T init --name "My project" --about "One-line summary of what this project is"
+T about "Updated project summary"    # sets or updates the subtitle shown under the project name
+open .tracker/index.html             # plain file, no server
 ```
 
 `init` on an existing tracker only refreshes the page and keeps the history.
@@ -50,6 +52,22 @@ T show                                                   # the tree as text
 | `--model NAME` | The model doing it, such as `claude-opus` or `gpt-5`. Use `provider:model` for names the page cannot place. Set it for every delegated task. |
 | `--tokens N` | Tokens spent since your last report (`1500`, `12k`, `1.2M`). They add up. Report them when a task or subagent run ends. |
 | `--pr URL` | The pull request that delivered it. Set it when marking `done`. |
+| `--img FILE` | Attach a tiny screenshot, chart, or SVG sketch (copied into `.tracker/media/`) so the owner recognizes the feature or proof at a glance. |
+| `--caption TEXT` | Short label shown under the attached capture (optional). |
+| `--until DATE` | Snooze a blocked or waiting task until a date or timestamp (`2026-12-07`, `2026-12-07T09:00`, or `clear`). Stays out of Waiting on you until that date arrives, then wakes automatically. |
+| `--after ID[,ID]` | Gate a task on one or more other task ids (`clear` to remove). Stays quietly blocked until every dependency is `done`. |
+| `--blocker TEXT` | Short reason label for an external prerequisite (such as `delivery` or `API access`; `clear` to remove). |
+| `--tag TAG` | Optional category tag for wishlist ideas (such as `ux`, `perf`, `hardware`). |
+
+## Wishlist (idea catalog)
+
+When exploring or working on a project, capture worthwhile future ideas in the wishlist instead of derailing active work. Revisit them later to prune or promote the best ones.
+
+```bash
+T wish fast-preview "Instant SVG previews" --tag ux --desc "Show tiny live captures next to tasks." --model gemini-4-neon
+T promote fast-preview --status next --note "picked for next sprint"   # moves into Work keeping history
+T prune old-spark --note "too niche for now"                           # hides into the pruned drawer
+```
 
 `T budget claude 300M` sets a provider's token budget, so the page can show the
 percent of that subscription used. Without a budget it shows each provider's share of the spend.
@@ -59,7 +77,8 @@ percent of that subscription used. Without a budget it shows each provider's sha
 ```bash
 T ask data "Keep the old files?" --options "keep|delete|archive"   # sets the task waiting
 T ask name "What should we call it?"                                # no options: free text only
-T inbox                                                             # waits, prints the answers, exits
+T inbox                                                             # waits for answers, prints them, exits
+T watch                                                             # waits for answers OR one-click steering actions (pause, snooze, promote, prune, steer)
 ```
 
 The page shows the questions one at a time in the waiting box (`3 of 11`, prev and next, arrow keys,
@@ -104,23 +123,30 @@ such as API calls, remote jobs or other tools.
   plain words (what it does), then the decision needed. Prefer `T ask` with `--options` for choices.
 - Every `T ask` gets a `--desc` the owner can decide from with no other context: what it is, what each
   option changes, and your pick with its reason, in plain words. The page shows it under the question.
+- When you spot a good future idea while working, log it with `T wish` instead of sidetracking active work.
 - When a task waits on the owner with a question, keep `T inbox` running as a background command.
   Its exit brings the answers. Act on them, change the task's status, and start it again while questions remain.
 
 ## What the page shows
 
-- Waiting on you: a highlighted box at the top and a count in the browser tab title.
+- Matches the surrounding harness palette automatically (T3 Code, Cursor, VS Code, Claude) with a top-right skin dropdown (plus T3 Light, Warm Paper, and Terminal).
+- Built for narrow vertical panes next to chat: wrapping titles (never cut off), calm surface contrast, optional project summary subtitle, and lab logos with short model names (e.g. Claude logo + `sonnet`).
+- Waiting on you / calm banner: when nothing needs you, a quiet one-line All clear bar shows safe to ignore chat. Decisions and stalled working tasks (>20m silent) surface at the top with a tab count.
   Questions show one at a time with their options and a detail box; sending says when the agent is not listening and keeps the answers.
+- One-click steering: when `T watch` (or `T inbox`) runs in the background, expanded cards expose Pause, Resume, Snooze +1d, Wake now, Promote to Next, Prune, and Steer buttons that update the board and wake the agent immediately.
 - A live mark with how long ago the last change was; it turns orange if the file stops loading.
 - A summary: percent done, a stacked bar (done, working, next), counts by status, total tokens, time worked,
   and tokens per provider with the percent of its budget.
-- Work tree tab: status, model, agent, time, tokens and pull request on every line.
+- Work tab: calm task cards with status, lab logo + short model name, time, tokens, optional clickable proof thumbnails, and pull requests.
+  Gated tasks (`--until`, `--after`, `--blocker`) stay quietly marked with their gate and out of Waiting on you until conditions clear.
   A parent's tokens include its subtasks.
-  Runs of finished siblings fold into `[✓ n done]`; click to open them.
-  Click a task to read its description and notes.
+  Runs of finished siblings fold into `▸ ✓ n done`; click to open them.
+  Click a task to open progressive tabs: Summary (pressing info), Log (exact event history with delicate timestamps), and Details (id, model, start time, duration, tokens).
+- Flow map tab: compact SVG diagram auto-drawn from parent/child tasks showing parallel branches and gates.
+- Wishlist tab: separate idea catalog with open count badge, tags, attribution, progressive tabs, and a collapsible pruned drawer. Ideas never inflate active Work progress until promoted.
 - History tab: every event, newest first, one line each with model and tokens.
   Click a row for the full note and where the task sits in the tree.
 - Spending tab: tokens per model, split into main chat and subagents, plus tokens reported by tasks.
-- A search box filters the tree and the history (press `/`).
+- A search box filters Work, Flow map, Wishlist, and History (press `/`).
 
 Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.
