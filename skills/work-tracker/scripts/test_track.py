@@ -28,7 +28,7 @@ class TrackerTest(unittest.TestCase):
     def test_history_only_grows_and_state_is_the_replay(self):
         track.add(self.tracker, "a", "First", status="working")
         track.add(self.tracker, "b", "Branch", parent="a")
-        track.change(self.tracker, "b", status="dropped", note="dead end", agent="sol", tokens=track.tokens("1.5k"))
+        track.change(self.tracker, "b", status="dropped", note="dead end", agent="helper", tokens=track.tokens("1.5k"))
         track.change(self.tracker, "b", tokens=500)
         events = track.read(self.tracker)
         tasks = track.fold(events)
@@ -37,7 +37,7 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(tasks["b"]["status"], "dropped")
         self.assertEqual(tasks["b"]["parent"], "a")
         self.assertEqual(tasks["b"]["title"], "Branch")
-        self.assertEqual(tasks["b"]["agent"], "sol")
+        self.assertEqual(tasks["b"]["agent"], "helper")
         self.assertIn('"dead end"', (self.tracker / "events.js").read_text())
 
     def test_bad_ids_are_refused(self):
