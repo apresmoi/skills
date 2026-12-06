@@ -9,12 +9,12 @@ A project with a `.tracker/` folder is a tracked project. Record every change
 of work there as it happens. The user watches the page instead of asking for status.
 
 ```
-track.py  --append-->  .tracker/events.jsonl   (the history, only ever grows)
+track.mjs --append-->  .tracker/events.jsonl   (the history, only ever grows)
                  \-->  .tracker/events.js      (same rows, rebuilt for the page)
                        .tracker/index.html     (reloads events.js every 3 s)
 ```
 
-`T` below means `python3 ~/.claude/skills/work-tracker/scripts/track.py`.
+`T` below means `node ~/.claude/skills/work-tracker/scripts/track.mjs`.
 Run it from anywhere inside the project.
 
 ## Start a tracker
@@ -87,4 +87,4 @@ Time is measured for you: from the first `working` to the status that ends it.
 - History tab: every event, newest first.
 - A search box filters both tabs (press `/`).
 
-Tests: `python3 -m unittest test_track` inside `scripts/`.
+Tests: `node --test scripts/`. Needs Node 20 or newer, no packages.
