@@ -63,12 +63,12 @@ export function claudeSession(file, projectFolder) {
 }
 
 // Codex: sessions are filed by date; each keeps a running total, so the last count is the whole session.
-export function codexSession(file, root) {
+export function codexSession(file, root = null) {
   const size = fs.statSync(file).size;
   const head = slice(file, 0, Math.min(size, HEAD_BYTES));
   const where = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
   const cwd = where && parsed(`"${where[1]}"`);
-  if (cwd !== root && !cwd?.startsWith(root + path.sep)) return { rows: [] };
+  if (root && cwd !== root && !cwd?.startsWith(root + path.sep)) return { cwd, rows: [] };
   const tail = size > HEAD_BYTES ? slice(file, Math.max(0, size - TAIL_BYTES), TAIL_BYTES) : "";
   let count;
   let model;
@@ -77,9 +77,10 @@ export function codexSession(file, root) {
     else if (line.includes('"turn_context"')) model = parsed(line)?.payload?.model ?? model;
   }
   const total = count?.payload?.info?.total_token_usage;
-  if (!total) return { rows: [] };
+  if (!total) return { cwd, rows: [] };
   const window = count.payload.rate_limits?.primary;
   return {
+    cwd,
     rows: [{
       tool: "codex", session: path.basename(file, ".jsonl"), model: model ?? "unknown",
       kind: /"source":\{"subagent"/.test(head) ? "subagent" : "main",
@@ -106,29 +107,41 @@ function codexFiles(home, since) {
 }
 
 // Sums every session that touched this project since the tracker started. Unchanged files come from the cache.
-export function collect(tracker, since, home = os.homedir()) {
+export function collect(tracker, since, home = os.homedir(), { cacheFile, writeFile = true } = {}) {
   const root = path.dirname(tracker);
-  const cacheFile = path.join(tracker, "usage-cache.json");
-  const old = fs.existsSync(cacheFile) ? parsed(fs.readFileSync(cacheFile, "utf8")) ?? {} : {};
-  const cache = {};
+  const cachePath = cacheFile ?? path.join(tracker, "usage-cache.json");
+  const old = fs.existsSync(cachePath) ? parsed(fs.readFileSync(cachePath, "utf8")) ?? {} : {};
+  const cache = cacheFile ? { ...old } : {};
+  let dirty = !fs.existsSync(cachePath);
   const rows = [];
   const limits = {};
-  const scan = (file, reader) => {
+  const matchesRoot = (cwd) => cwd === root || Boolean(cwd?.startsWith(root + path.sep));
+  const scan = (file, reader, filterByCwd = false) => {
     const stat = fs.statSync(file);
     if (stat.mtime < since) return;
     const known = old[file];
-    const result = known?.size === stat.size && known.mtime === stat.mtimeMs ? known.result : reader();
+    const hit = known?.size === stat.size && known.mtime === stat.mtimeMs && (!filterByCwd || "cwd" in known.result);
+    const result = hit ? known.result : reader();
+    if (!hit) dirty = true;
     cache[file] = { size: stat.size, mtime: stat.mtimeMs, result };
+    if (filterByCwd && !matchesRoot(result.cwd)) return;
     rows.push(...result.rows);
     if (result.limit && !(limits[result.limit.tool]?.at > result.limit.at)) limits[result.limit.tool] = result.limit;
   };
   const project = path.join(home, ".claude", "projects", root.replace(/[^a-zA-Z0-9]/g, "-"));
-  for (const file of files(project)) scan(file, () => claudeSession(file, project));
-  for (const file of codexFiles(home, since)) scan(file, () => codexSession(file, root));
-  fs.writeFileSync(cacheFile, JSON.stringify(cache));
+  for (const file of files(project)) scan(file, () => claudeSession(file, project), false);
+  for (const file of codexFiles(home, since)) scan(file, () => codexSession(file), true);
+  if (dirty) {
+    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+    const cacheTmp = `${cachePath}.tmp-${process.pid}`;
+    fs.writeFileSync(cacheTmp, JSON.stringify(cache));
+    fs.renameSync(cacheTmp, cachePath);
+  }
   const usage = { at: new Date().toISOString(), since: since.toISOString(), rows, limits: Object.values(limits) };
-  const draft = path.join(tracker, "usage.js.tmp");
-  fs.writeFileSync(draft, `window.TRACKER_USAGE = ${JSON.stringify(usage)};\n`);
-  fs.renameSync(draft, path.join(tracker, "usage.js"));
+  if (writeFile) {
+    const draft = path.join(tracker, "usage.js.tmp");
+    fs.writeFileSync(draft, `window.TRACKER_USAGE = ${JSON.stringify(usage)};\n`);
+    fs.renameSync(draft, path.join(tracker, "usage.js"));
+  }
   return usage;
 }

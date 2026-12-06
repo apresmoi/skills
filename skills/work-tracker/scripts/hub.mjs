@@ -1,0 +1,477 @@
+#!/usr/bin/env node
+// Lazy local work-tracker hub: serves live folded snapshots, SSE updates,
+// multi-repo overview, and durable click endpoints on 127.0.0.1.
+// Starts on demand and shuts itself down cleanly when idle with no open tabs.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  RepoCache,
+  Refused,
+  atomicWriteJson,
+  getRepo,
+  hubVersion,
+  listRepos,
+  readEventsPage,
+  readJsonSafe,
+  recordAction,
+  recordAnswers,
+  serverFile,
+  stateDir,
+} from "./store.mjs";
+import { collect } from "./usage.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SKILL_DIR = path.resolve(HERE, "..");
+const PAGE_FILE = path.join(SKILL_DIR, "assets", "index.html");
+const ICONS_DIR = path.join(SKILL_DIR, "assets", "icons");
+
+const DEFAULT_PORT = 47831;
+const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 60 * 1000);
+const USAGE_TTL_MS = Math.max(1000, Number(process.env.WORK_TRACKER_USAGE_TTL_MS) || 15000);
+const HEARTBEAT_TTL_MS = 30 * 60 * 1000;
+const VERSION = hubVersion(SKILL_DIR);
+const TOKEN = crypto.randomBytes(32).toString("hex");
+
+const MIME = {
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+const repos = new Map(); // slug -> { slug, tracker, cache, watcher, timer, usage, usageAt }
+const heartbeats = new Map(); // slug -> Map<key, { at, thread, agent, tool }>
+const sseClients = new Set(); // { res, repo }
+let lastActivity = Date.now();
+let lastReposMtime = 0;
+let activePort = 0;
+let closing = false;
+
+function touch() {
+  lastActivity = Date.now();
+}
+
+function isLocalOrigin(origin) {
+  if (!origin) return false;
+  if (origin === "null") return true; // file:// preview (T3 Code or local browser)
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+}
+
+function corsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin || !isLocalOrigin(origin)) return {};
+  return {
+    "Access-Control-Allow-Origin": origin === "null" ? "*" : origin,
+    "Access-Control-Allow-Headers": "content-type, x-tracker-token",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Private-Network": "true",
+    Vary: "Origin",
+  };
+}
+
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
+function isAuthed(req, url, bodyToken) {
+  const candidate = req.headers["x-tracker-token"] || url.searchParams.get("token") || bodyToken;
+  return safeEqual(candidate, TOKEN);
+}
+
+function sendJson(req, res, code, body, withCors = true) {
+  const headers = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...(withCors ? corsHeaders(req) : {}),
+  };
+  res.writeHead(code, headers);
+  res.end(JSON.stringify(body));
+}
+
+function broadcast(event, data, slug = null) {
+  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of sseClients) {
+    if (slug && client.repo && client.repo !== slug) continue;
+    try { client.res.write(frame); } catch { sseClients.delete(client); }
+  }
+}
+
+function latestHeartbeat(slug) {
+  const map = heartbeats.get(slug);
+  if (!map) return null;
+  const now = Date.now();
+  let newest = null;
+  for (const [k, hb] of map) {
+    if (now - Date.parse(hb.at) > HEARTBEAT_TTL_MS) { map.delete(k); continue; }
+    if (!newest || hb.at > newest) newest = hb.at;
+  }
+  return newest;
+}
+
+function activeHeartbeats(slug) {
+  const map = heartbeats.get(slug);
+  if (!map) return null;
+  const now = Date.now();
+  const list = [];
+  for (const [k, hb] of map) {
+    if (now - Date.parse(hb.at) > HEARTBEAT_TTL_MS) { map.delete(k); continue; }
+    list.push(hb);
+  }
+  return list.length ? list : null;
+}
+
+function loadUsage(entry) {
+  if (!entry.cache.firstTs) return null;
+  const now = Date.now();
+  if (entry.usage && now - entry.usageAt < USAGE_TTL_MS) return entry.usage;
+  try {
+    const cacheFile = path.join(stateDir(), "usage-cache.json");
+    entry.usage = collect(entry.tracker, new Date(entry.cache.firstTs), undefined, { cacheFile, writeFile: false });
+    entry.usageAt = now;
+  } catch {
+    // Usage scanning is strictly best-effort and never blocks live updates.
+  }
+  return entry.usage;
+}
+
+function ensureEntry(slug) {
+  const reg = getRepo(slug);
+  if (!reg) {
+    const stale = repos.get(slug);
+    if (stale) {
+      try { stale.watcher?.close(); } catch {}
+      clearTimeout(stale.timer);
+      repos.delete(slug);
+    }
+    return null;
+  }
+  let entry = repos.get(slug);
+  if (entry && entry.tracker === reg.tracker) return entry;
+  if (entry) {
+    try { entry.watcher?.close(); } catch {}
+    clearTimeout(entry.timer);
+  }
+  const cache = new RepoCache(reg.tracker, { maxHistory: 100, maxTaskLog: 30 });
+  cache.sync();
+  entry = { slug, tracker: reg.tracker, cache, watcher: null, timer: null, usage: null, usageAt: 0 };
+  try {
+    entry.watcher = fs.watch(reg.tracker, (_kind, filename) => {
+      if (filename && filename !== "events.jsonl") return;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
+        if (entry.cache.sync() > 0) {
+          broadcast("update", { slug, rev: entry.cache.rev, lastTs: entry.cache.lastTs }, slug);
+        }
+      }, 60);
+    });
+    entry.watcher.on("error", () => {});
+  } catch {}
+  repos.set(slug, entry);
+  return entry;
+}
+
+function readBody(req, limit = 128 * 1024) {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > limit) {
+        req.destroy();
+        reject(new Refused("request body too large"));
+      }
+    });
+    req.on("end", () => resolve(body));
+    req.on("error", reject);
+  });
+}
+
+function serveHtml(res) {
+  const raw = fs.readFileSync(PAGE_FILE, "utf8");
+  const boot = `<script>window.TRACKER_HUB=${JSON.stringify({ port: activePort, token: TOKEN, origin: true })};</script>\n<script>`;
+  const html = raw.replace("<script>", boot);
+  // Deliberately NO CORS header on GET / so other web origins cannot read the injected token.
+  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(html);
+}
+
+const server = http.createServer(async (req, res) => {
+  touch();
+  const url = new URL(req.url || "/", `http://127.0.0.1:${activePort || DEFAULT_PORT}`);
+  const pathname = url.pathname;
+
+  if (req.method === "OPTIONS") {
+    const headers = corsHeaders(req);
+    if (!Object.keys(headers).length) { res.writeHead(403); res.end(); return; }
+    res.writeHead(204, headers);
+    res.end();
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/health") {
+    return sendJson(req, res, 200, {
+      ok: true,
+      pid: process.pid,
+      port: activePort,
+      version: VERSION,
+      sseClients: sseClients.size,
+      repos: listRepos().length,
+    });
+  }
+
+  if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+    return serveHtml(res);
+  }
+
+  if (req.method === "GET" && pathname.startsWith("/icons/")) {
+    const name = path.basename(pathname.slice("/icons/".length));
+    if (!/^[a-z0-9_-]+\.svg$/i.test(name)) { res.writeHead(404); res.end(); return; }
+    const file = path.join(ICONS_DIR, name);
+    if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, {
+      "Content-Type": "image/svg+xml",
+      "Cache-Control": "public, max-age=3600",
+      ...corsHeaders(req),
+    });
+    fs.createReadStream(file).pipe(res);
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/stream") {
+    if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+    const repo = url.searchParams.get("repo") || null;
+    if (repo) ensureEntry(repo);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      ...corsHeaders(req),
+    });
+    const client = { res, repo };
+    sseClients.add(client);
+    res.write(`event: hello\ndata: ${JSON.stringify({ ok: true, version: VERSION })}\n\n`);
+    req.on("close", () => { sseClients.delete(client); touch(); });
+    return;
+  }
+
+  if (req.method === "GET" && pathname === "/api/repos") {
+    if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+    const list = listRepos().map((reg) => {
+      const entry = ensureEntry(reg.slug);
+      if (!entry) return null;
+      return entry.cache.summary({
+        slug: reg.slug,
+        usage: loadUsage(entry),
+        heartbeatAt: latestHeartbeat(reg.slug),
+      });
+    }).filter(Boolean);
+    return sendJson(req, res, 200, { repos: list, version: VERSION });
+  }
+
+  const repoMatch = /^\/api\/repo\/([^/]+)(?:\/(.*))?$/.exec(pathname);
+  if (repoMatch) {
+    const slug = decodeURIComponent(repoMatch[1]);
+    const sub = repoMatch[2] || "";
+
+    if (req.method === "GET" && sub === "") {
+      if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+      const entry = ensureEntry(slug);
+      if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+      entry.cache.sync();
+      const snap = entry.cache.snapshot({
+        slug,
+        usage: loadUsage(entry),
+        hub: { port: activePort, token: TOKEN, slug },
+        heartbeats: activeHeartbeats(slug),
+      });
+      return sendJson(req, res, 200, snap);
+    }
+
+    if (req.method === "GET" && sub === "history") {
+      if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+      const entry = ensureEntry(slug);
+      if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+      const beforeParam = url.searchParams.get("before");
+      const before = beforeParam != null && beforeParam !== "" ? Number.parseInt(beforeParam, 10) : Infinity;
+      const limit = Number.parseInt(url.searchParams.get("limit") || "100", 10) || 100;
+      return sendJson(req, res, 200, readEventsPage(entry.tracker, { before, limit }));
+    }
+
+    if (req.method === "GET" && sub.startsWith("media/")) {
+      if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+      const entry = ensureEntry(slug);
+      if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+      const fileName = path.basename(sub.slice("media/".length));
+      if (!fileName || fileName.includes("..")) { res.writeHead(400); res.end(); return; }
+      const full = path.join(entry.tracker, "media", fileName);
+      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) { res.writeHead(404); res.end(); return; }
+      const ext = path.extname(fileName).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] || "application/octet-stream",
+        "Cache-Control": "public, max-age=86400",
+        ...corsHeaders(req),
+      });
+      fs.createReadStream(full).pipe(res);
+      return;
+    }
+
+    if (req.method === "POST" && sub === "action") {
+      try {
+        const raw = await readBody(req);
+        let sent;
+        try { sent = JSON.parse(raw); } catch {
+          const ok = isAuthed(req, url);
+          return sendJson(req, res, ok ? 400 : 403, { error: ok ? "invalid json" : "wrong token" });
+        }
+        if (!isAuthed(req, url, sent?.token)) return sendJson(req, res, 403, { error: "wrong token" });
+        const entry = ensureEntry(slug);
+        if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+        const hubRef = { port: activePort, token: TOKEN, slug };
+        const result = sent.action
+          ? recordAction(entry.tracker, sent.action, { cache: entry.cache, hub: hubRef })
+          : recordAnswers(entry.tracker, sent.answers, { cache: entry.cache, hub: hubRef });
+        broadcast("update", { slug, rev: entry.cache.rev, lastTs: entry.cache.lastTs }, slug);
+        return sendJson(req, res, 200, { ok: true, ...result, rev: entry.cache.rev });
+      } catch (error) {
+        return sendJson(req, res, error instanceof Refused ? 400 : 400, { error: error.message });
+      }
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/heartbeat") {
+    try {
+      const raw = await readBody(req, 16 * 1024);
+      let sent;
+      try { sent = JSON.parse(raw); } catch {
+        const ok = isAuthed(req, url);
+        return sendJson(req, res, ok ? 400 : 403, { error: ok ? "invalid json" : "wrong token" });
+      }
+      if (!isAuthed(req, url, sent?.token)) return sendJson(req, res, 403, { error: "wrong token" });
+      const slug = sent.slug;
+      if (typeof slug !== "string" || !slug) return sendJson(req, res, 400, { error: "missing slug" });
+      const key = sent.thread || sent.agent || "default";
+      if (!heartbeats.has(slug)) heartbeats.set(slug, new Map());
+      const at = new Date().toISOString();
+      heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent: sent.agent || null, tool: sent.tool || null });
+      return sendJson(req, res, 200, { ok: true, at });
+    } catch (error) {
+      return sendJson(req, res, 400, { error: error.message });
+    }
+  }
+
+  if (req.method === "POST" && pathname === "/api/shutdown") {
+    let bodyToken;
+    try {
+      const raw = await readBody(req, 4096);
+      bodyToken = raw ? JSON.parse(raw)?.token : undefined;
+    } catch {}
+    if (!isAuthed(req, url, bodyToken)) return sendJson(req, res, 403, { error: "wrong token" });
+    sendJson(req, res, 200, { ok: true });
+    setImmediate(() => shutdown(0));
+    return;
+  }
+
+  sendJson(req, res, 404, { error: "not found" });
+});
+
+function removeOwnServerFile() {
+  const file = serverFile();
+  const current = readJsonSafe(file);
+  if (current && current.pid === process.pid) {
+    try { fs.rmSync(file, { force: true }); } catch {}
+  }
+}
+
+function shutdown(code = 0) {
+  if (closing) return;
+  closing = true;
+  clearInterval(sweepTimer);
+  clearInterval(pingTimer);
+  clearInterval(idleTimer);
+  for (const entry of repos.values()) {
+    try { entry.watcher?.close(); } catch {}
+    clearTimeout(entry.timer);
+  }
+  for (const client of sseClients) {
+    try { client.res.end(); } catch {}
+  }
+  sseClients.clear();
+  removeOwnServerFile();
+  server.close(() => process.exit(code));
+  setTimeout(() => process.exit(code), 500).unref();
+}
+
+// Lightweight stat sweep ONLY while browser tabs are actively connected via SSE.
+const sweepTimer = setInterval(() => {
+  if (!sseClients.size) return;
+  for (const [slug, entry] of repos) {
+    try {
+      if (entry.cache.sync() > 0) {
+        broadcast("update", { slug, rev: entry.cache.rev, lastTs: entry.cache.lastTs }, slug);
+      }
+    } catch {}
+  }
+  const regFile = path.join(stateDir(), "repos.json");
+  try {
+    if (fs.existsSync(regFile)) {
+      const mtime = fs.statSync(regFile).mtimeMs;
+      if (lastReposMtime && mtime !== lastReposMtime) broadcast("repos", { ts: Date.now() });
+      lastReposMtime = mtime;
+    }
+  } catch {}
+}, 2000);
+sweepTimer.unref();
+
+const pingTimer = setInterval(() => {
+  for (const client of sseClients) {
+    try { client.res.write(": ping\n\n"); } catch { sseClients.delete(client); }
+  }
+}, 15000);
+pingTimer.unref();
+
+const idleCheckMs = Math.min(Math.max(50, Math.floor(IDLE_MS / 4)), 60000);
+const idleTimer = setInterval(() => {
+  if (sseClients.size === 0 && Date.now() - lastActivity >= IDLE_MS) shutdown(0);
+}, idleCheckMs);
+idleTimer.unref();
+
+process.once("SIGINT", () => shutdown(0));
+process.once("SIGTERM", () => shutdown(0));
+
+function listen(port, allowFallback) {
+  server.once("error", (err) => {
+    if (err.code === "EADDRINUSE" && allowFallback && port !== 0) {
+      listen(0, false);
+    } else {
+      console.error(`work-tracker hub error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+  server.listen(port, "127.0.0.1", () => {
+    activePort = server.address().port;
+    atomicWriteJson(serverFile(), {
+      pid: process.pid,
+      port: activePort,
+      token: TOKEN,
+      version: VERSION,
+      startedAt: new Date().toISOString(),
+    }, 0o600);
+    // Notify any parent waiting on stdout in non-detached runs.
+    if (process.env.WORK_TRACKER_ANNOUNCE === "1") {
+      console.log(JSON.stringify({ ok: true, pid: process.pid, port: activePort, version: VERSION }));
+    }
+  });
+}
+
+const requestedPort = process.env.WORK_TRACKER_PORT != null && process.env.WORK_TRACKER_PORT !== ""
+  ? Number.parseInt(process.env.WORK_TRACKER_PORT, 10)
+  : DEFAULT_PORT;
+listen(Number.isNaN(requestedPort) ? DEFAULT_PORT : requestedPort, requestedPort === DEFAULT_PORT);
