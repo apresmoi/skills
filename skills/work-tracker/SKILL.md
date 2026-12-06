@@ -85,7 +85,8 @@ Time is measured for you: from the first `working` to the status that ends it.
   A parent's tokens include its subtasks.
   Runs of finished siblings fold into `[✓ n done]`; click to open them.
   Click a task to read its description and notes.
-- History tab: every event, newest first.
+- History tab: every event, newest first, one line each with model and tokens.
+  Click a row for the full note and where the task sits in the tree.
 - A search box filters both tabs (press `/`).
 
 Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.
