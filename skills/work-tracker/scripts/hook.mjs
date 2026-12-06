@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Global work-tracker lifecycle hook (Claude Code UserPromptSubmit / PostToolUse).
-// No-ops in <5ms outside tracked repos. Inside tracked repos, sends an in-memory heartbeat
-// to the local hub (if running) and drains queued owner clicks exact-once into stdout.
+// Global work-tracker lifecycle hook for Claude Code, Codex, Grok, and Antigravity (AGY).
+// No-ops in <5ms outside tracked repos. Inside tracked repos, sends a best-effort in-memory
+// heartbeat to the local hub and drains queued owner clicks exact-once on delivery-capable events.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -36,6 +36,52 @@ function readStdinBrief(timeoutMs = 80) {
   });
 }
 
+function parseAgentArg(argv = process.argv.slice(2)) {
+  const idx = argv.indexOf("--agent");
+  return idx >= 0 && argv[idx + 1] ? argv[idx + 1].toLowerCase() : null;
+}
+
+function detectAgent(payload, env = process.env, argAgent = null) {
+  if (argAgent) return argAgent;
+  if (payload && ("conversationId" in payload || "hookEventName" in payload || "workspacePaths" in payload)) return "agy";
+  if (env.GROK_HOOK_EVENT || env.GROK_SESSION_ID || env.GROK_WORKSPACE_ROOT) return "grok";
+  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI) return "codex";
+  if (env.ANTIGRAVITY_CONVERSATION_ID) return "agy";
+  return "claude";
+}
+
+function canDeliverContext(agent, eventName) {
+  if (agent === "agy") return eventName !== "PostToolUse";
+  // Grok discards allowing UserPromptSubmit stdout; deliver on PostToolUse so clicks are never lost.
+  if (agent === "grok") return eventName === "PostToolUse" || eventName === "PostToolUseFailure";
+  return true;
+}
+
+function emitResponse(agent, eventName, lines) {
+  const text = lines.length ? `Tracker updates from owner:\n${lines.map((l) => `- ${l}`).join("\n")}` : "";
+  if (agent === "agy") {
+    if (!text) {
+      console.log("{}");
+      return;
+    }
+    console.log(JSON.stringify({
+      injectSteps: [{ systemMessage: { systemMessage: text } }],
+    }));
+    return;
+  }
+  if (!text) return;
+  if (agent === "grok" || agent === "codex") {
+    console.log(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: eventName || "PostToolUse",
+        additionalContext: text,
+      },
+    }));
+    return;
+  }
+  console.log(text);
+}
+
 async function main() {
   let payload = null;
   try {
@@ -43,11 +89,27 @@ async function main() {
     if (raw.trim()) payload = JSON.parse(raw);
   } catch {}
 
-  const cwd = payload?.cwd || process.cwd();
-  const tracker = findTracker(cwd);
-  if (!tracker) return;
+  const agent = detectAgent(payload, process.env, parseAgentArg());
+  const eventName = payload?.hookEventName || payload?.hook_event_name || process.env.GROK_HOOK_EVENT || "";
+  const cwd = payload?.cwd
+    || (Array.isArray(payload?.workspacePaths) && payload.workspacePaths[0])
+    || process.env.GROK_WORKSPACE_ROOT
+    || process.env.CLAUDE_PROJECT_DIR
+    || process.cwd();
 
-  const thread = payload?.session_id || detectThread(process.env) || null;
+  const tracker = findTracker(cwd);
+  if (!tracker) {
+    emitResponse(agent, eventName, []);
+    return;
+  }
+
+  const thread = payload?.conversationId
+    || payload?.session_id
+    || process.env.GROK_SESSION_ID
+    || detectThread(process.env)
+    || null;
+  const tool = payload?.toolCall?.name || payload?.tool_name || null;
+
   const hub = readServer(process.env);
   if (hub) {
     try {
@@ -57,12 +119,7 @@ async function main() {
       await fetch(`http://127.0.0.1:${hub.port}/api/heartbeat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Tracker-Token": hub.token },
-        body: JSON.stringify({
-          slug,
-          thread,
-          agent: "claude",
-          tool: payload?.tool_name || null,
-        }),
+        body: JSON.stringify({ slug, thread, agent, tool }),
         signal: AbortSignal.timeout(150),
       });
     } catch {
@@ -70,10 +127,12 @@ async function main() {
     }
   }
 
-  const lines = drainPending(tracker, { thread, env: process.env });
-  if (lines.length) {
-    console.log(`Tracker updates from owner:\n${lines.map((l) => `- ${l}`).join("\n")}`);
-  }
+  const lines = canDeliverContext(agent, eventName)
+    ? drainPending(tracker, { thread, env: process.env })
+    : [];
+  emitResponse(agent, eventName, lines);
 }
 
-main().catch(() => {});
+main().catch(() => {
+  if (parseAgentArg() === "agy") console.log("{}");
+});

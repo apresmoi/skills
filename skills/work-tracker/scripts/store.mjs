@@ -81,7 +81,12 @@ export function detectHarness(env = process.env) {
 }
 
 export function detectThread(env = process.env) {
-  return env.T3CODE_THREAD_ID || env.CODEX_THREAD_ID || env.CLAUDE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || null;
+  return env.T3CODE_THREAD_ID
+    || env.CODEX_THREAD_ID
+    || env.CLAUDE_SESSION_ID
+    || env.GROK_SESSION_ID
+    || env.ANTIGRAVITY_CONVERSATION_ID
+    || null;
 }
 
 // Resolve shared git common dir so sibling worktrees share the main checkout's tracker.
