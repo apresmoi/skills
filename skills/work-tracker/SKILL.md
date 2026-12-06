@@ -78,6 +78,7 @@ Time is measured for you: from the first `working` to the status that ends it.
 ## What the page shows
 
 - Waiting on you: a highlighted box at the top and a count in the browser tab title.
+- A live mark with how long ago the last change was; it turns orange if the file stops loading.
 - A summary: percent done, progress bar, counts by status, total tokens, time worked,
   and tokens per provider with the percent of its budget.
 - Work tree tab: status, model, agent, time, tokens and pull request on every line.
