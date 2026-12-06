@@ -45,7 +45,12 @@ T show                                                   # the tree as text
 |---|---|
 | `--desc "..."` | What the task entails, in one or two sentences. Set it when adding. |
 | `--agent NAME` | Who is doing it (you, a subagent, a remote runner). Set it when work starts. |
+| `--model NAME` | The model doing it, such as `claude-opus` or `gpt-5`. Use `provider:model` for names the page cannot place. Set it for every delegated task. |
+| `--tokens N` | Tokens spent since your last report (`1500`, `12k`, `1.2M`). They add up. Report them when a task or subagent run ends. |
 | `--pr URL` | The pull request that delivered it. Set it when marking `done`. |
+
+`T budget claude 300M` sets a provider's token budget, so the page can show the
+percent of that subscription used. Without a budget it shows each provider's share of the spend.
 
 Time is measured for you: from the first `working` to the status that ends it.
 
@@ -72,8 +77,10 @@ Time is measured for you: from the first `working` to the status that ends it.
 
 ## What the page shows
 
-- A summary: percent done, progress bar and counts by status.
-- Work tree tab: status, agent, time taken and pull request on every line.
+- A summary: percent done, progress bar, counts by status, total tokens, time worked,
+  and tokens per provider with the percent of its budget.
+- Work tree tab: status, model, agent, time, tokens and pull request on every line.
+  A parent's tokens include its subtasks.
   Runs of finished siblings fold into `[✓ n done]`; click to open them.
   Click a task to read its description and notes.
 - History tab: every event, newest first.

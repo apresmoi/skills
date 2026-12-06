@@ -20,45 +20,51 @@
   * { box-sizing: border-box; }
   body {
     margin: 0; padding: 28px 20px 64px; background: var(--bg); color: var(--ink);
-    font: 12.5px/1.65 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+    font: 13px/1.9 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
     -webkit-font-smoothing: antialiased;
   }
-  main { max-width: 940px; margin: 0 auto; }
+  main { max-width: 1040px; margin: 0 auto; }
   h1 { font-size: 13px; font-weight: 600; margin: 0; }
-  header { border: 1px solid var(--line); padding: 12px 14px; margin-bottom: 18px; }
+  header { border: 1px solid var(--line); padding: 18px 20px; margin-bottom: 24px; }
   .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; }
   .top .percent { margin-left: auto; }
   .mute { color: var(--mute); }
   .bar { height: 1px; background: var(--line); }
   .bar i { display: block; height: 1px; background: var(--done); box-shadow: 0 0 0 0.5px var(--done); transition: width 0.4s; }
-  .overall { margin: 10px 0 8px; }
+  .overall { margin: 14px 0 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 0 18px; color: var(--mute); }
   .chips span::before { content: attr(data-mark) " "; color: var(--tone); }
   .chips b { color: var(--ink); font-weight: 400; }
+  .kpis { display: flex; flex-wrap: wrap; gap: 8px 44px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .kpi { display: flex; flex-direction: column; line-height: 1.5; }
+  .kpi small { font-size: 11px; color: var(--mute); }
+  .kpi .sub { color: var(--mute); }
+  .who { color: var(--ink); }
 
   nav { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
   button { all: unset; cursor: pointer; }
-  nav button { padding: 4px 14px; color: var(--mute); border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; }
+  nav button { padding: 6px 18px; color: var(--mute); border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; }
   nav button.on { color: var(--ink); border-color: var(--line); background: var(--bg); }
   nav input {
     all: unset; margin-left: auto; width: 26ch; max-width: 50%; padding: 4px 0; color: var(--ink);
   }
   nav input::placeholder { color: var(--mute); }
-  #view { border: 1px solid var(--line); border-top: 0; padding: 6px 14px 10px; overflow-x: auto; }
+  #view { border: 1px solid var(--line); border-top: 0; padding: 10px 20px 16px; overflow-x: auto; }
 
   .dot { flex: none; width: 2ch; color: var(--tone); }
   ul { list-style: none; margin: 0; padding: 0; }
   ul ul { margin-left: 0.5ch; padding-left: 2.5ch; border-left: 1px solid var(--line); }
   li { position: relative; }
-  .roots > li { padding: 6px 0; }
+  .roots > li { padding: 12px 0; }
   .roots > li + li { border-top: 1px solid var(--line); }
   ul ul > li::before {
-    content: ""; position: absolute; left: -2.5ch; top: 0.85em; width: 1.8ch; height: 1px; background: var(--line);
+    content: ""; position: absolute; left: -2.5ch; top: calc(2px + 0.95em); width: 1.8ch; height: 1px; background: var(--line);
   }
   ul ul > li:last-child::after {
-    content: ""; position: absolute; left: calc(-2.5ch - 1px); top: calc(0.85em + 1px); bottom: 0; width: 1px; background: var(--bg);
+    content: ""; position: absolute; left: calc(-2.5ch - 1px); top: calc(3px + 0.95em); bottom: 0; width: 1px; background: var(--bg);
   }
-  .node { display: flex; align-items: baseline; gap: 0; min-width: 300px; cursor: pointer; }
+  .node { display: flex; align-items: baseline; gap: 0; min-width: 300px; padding: 2px 0; cursor: pointer; }
+  .fold { padding: 2px 0; }
   .node:hover, .fold:hover { background: var(--soft); }
   .text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .note { color: var(--mute); margin-left: 1.5ch; }
@@ -71,7 +77,7 @@
   .gone > .node .title { text-decoration: line-through; text-decoration-thickness: 1px; }
   .fold { display: block; color: var(--mute); }
   .detail {
-    margin: 2px 0 6px 2ch; padding: 6px 10px; border-left: 1px solid var(--line); background: var(--soft);
+    margin: 4px 0 10px 2ch; padding: 10px 14px; border-left: 1px solid var(--line); background: var(--soft);
     white-space: normal;
   }
   .detail .desc { margin-bottom: 4px; }
@@ -98,7 +104,13 @@
 const GLYPH = { planned: "·", next: "→", working: "▶︎", paused: "‖", waiting: "◷", stopped: "■", dropped: "✕", done: "✓" };
 const LABEL = { waiting: "waiting on you" };
 const CLOSED = new Set(["done", "dropped"]);
-const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "pr"];
+const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "model", "pr"];
+const PROVIDERS = [
+  ["claude", "✳", /claude|anthropic|opus|sonnet|haiku/],
+  ["openai", "◎", /openai|chatgpt|gpt|codex/],
+  ["gemini", "✦", /gemini|google|antigravity/],
+  ["grok", "⊘", /grok|xai/],
+];
 const REFRESH_MS = 3000;
 const FOLD_FROM = 2;
 const ui = { tab: "tree", query: "", runs: new Set(), tasks: new Set() };
@@ -138,6 +150,28 @@ function span(ms) {
   return `${Math.floor(hours / 24)}d${hours % 24}h`;
 }
 
+function count(tokens) {
+  if (tokens >= 1e6) return `${(tokens / 1e6).toFixed(tokens >= 1e7 ? 0 : 1)}M`;
+  if (tokens >= 1e3) return `${(tokens / 1e3).toFixed(tokens >= 1e4 ? 0 : 1)}k`;
+  return String(tokens);
+}
+
+// "provider:model" names the provider outright; otherwise it is guessed from well-known model names.
+function provider(model) {
+  if (!model) return "unassigned";
+  const name = model.toLowerCase();
+  if (name.includes(":")) return name.split(":")[0];
+  return (PROVIDERS.find(([, , pattern]) => pattern.test(name)) || ["other"])[0];
+}
+
+function mark(name) {
+  return (PROVIDERS.find(([known]) => known === name) || [, "◇"])[1];
+}
+
+function badge(model) {
+  return el("span", "who", `${mark(provider(model))} ${model.split(":").pop()}`);
+}
+
 function link(pr) {
   if (!/^https?:\/\//.test(pr)) return pr;
   const number = pr.match(/\/(\d+)\/?$/);
@@ -152,13 +186,21 @@ function link(pr) {
 // Replay the history into the current state of every task, in creation order.
 function fold(events) {
   const tasks = new Map();
+  const spend = {};
+  const budgets = {};
   for (const event of events) {
+    if (event.budget) budgets[event.budget.provider] = event.budget.tokens;
     if (!event.id) continue;
     if (!tasks.has(event.id)) {
-      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kids: [], log: [] });
+      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", tokens: 0, kids: [], log: [] });
     }
     const task = tasks.get(event.id);
     for (const field of FIELDS) if (event[field] != null) task[field] = event[field];
+    if (event.tokens) {
+      const who = provider(event.model || task.model);
+      task.tokens += event.tokens;
+      spend[who] = (spend[who] || 0) + event.tokens;
+    }
     if (event.status === "working" && !task.started) task.started = event.ts;
     if (event.status) task.ended = event.status === "working" ? null : event.ts;
     task.log.push(event);
@@ -168,7 +210,7 @@ function fold(events) {
     const parent = tasks.get(task.parent);
     (parent ? parent.kids : roots).push(task);
   }
-  return { tasks, roots };
+  return { tasks, roots, spend, budgets };
 }
 
 // A parent's progress is the share of its live leaves that are done.
@@ -185,10 +227,20 @@ function share(task) {
   return task.progress != null ? { percent: task.progress } : null;
 }
 
-function took(task) {
+function elapsed(task) {
   if (!task.started) return null;
   const end = task.ended ? new Date(task.ended) : task.status === "working" ? new Date() : null;
-  return end ? span(end - new Date(task.started)) : null;
+  return end ? end - new Date(task.started) : null;
+}
+
+function took(task) {
+  const ms = elapsed(task);
+  return ms == null ? null : span(ms);
+}
+
+// A task's cost includes everything under it.
+function cost(task) {
+  return task.tokens + task.kids.reduce((sum, kid) => sum + cost(kid), 0);
 }
 
 function settled(task) {
@@ -196,7 +248,7 @@ function settled(task) {
 }
 
 function hit(task) {
-  const text = [task.id, task.title, task.note, task.desc, task.agent, task.pr, task.status].join(" ").toLowerCase();
+  const text = [task.id, task.title, task.note, task.desc, task.agent, task.model, task.pr, task.status].join(" ").toLowerCase();
   return text.includes(ui.query);
 }
 
@@ -210,7 +262,8 @@ function toggle(set, key) {
 }
 
 function detail(task) {
-  const rows = [["id", task.id], ["status", LABEL[task.status] || task.status], ["agent", task.agent],
+  const rows = [["id", task.id], ["status", LABEL[task.status] || task.status], ["agent", task.agent], ["model", task.model && badge(task.model)],
+    ["tokens", cost(task) ? `${count(cost(task))}${task.kids.length ? ` with subtasks, ${count(task.tokens)} own` : ""}` : null],
     ["started", task.started && when(task.started)], ["took", took(task)], ["pr", task.pr && link(task.pr)]];
   const box = el("div", "detail", task.desc ? el("div", "desc", task.desc) : null);
   for (const [key, value] of rows) if (value) box.append(el("div", "kv", el("span", "", key), el("span", "", value)));
@@ -229,8 +282,10 @@ function branch(task) {
     : null;
   const facts = [];
   if (!closed && task.status !== "planned") facts.push(tone(el("span", "state", LABEL[task.status] || task.status), task.status));
+  if (task.model) facts.push(badge(task.model));
   if (task.agent && !closed) facts.push(task.agent);
   if (took(task)) facts.push(took(task));
+  if (cost(task)) facts.push(`${count(cost(task))} tok`);
   if (task.pr) facts.push(link(task.pr));
   const meta = el("span", "meta");
   facts.forEach((fact, index) => meta.append(index ? " · " : "", fact));
@@ -282,11 +337,12 @@ function story(event, known) {
   }
   if (event.progress != null) parts.push(`${event.progress}%`);
   if (event.agent) parts.push(`by ${event.agent}`);
+  if (event.tokens) parts.push(`${count(event.tokens)} tok`);
   return parts.join(", ");
 }
 
 function render() {
-  const { tasks, roots } = fold(data.events);
+  const { tasks, roots, spend, budgets } = fold(data.events);
   const all = [...tasks.values()];
   const live = all.filter((task) => !task.kids.length && task.status !== "dropped");
   const done = live.filter((task) => task.status === "done").length;
@@ -300,10 +356,17 @@ function render() {
     chip.dataset.mark = GLYPH[status];
     return chip;
   }));
+  const total = Object.values(spend).reduce((sum, tokens) => sum + tokens, 0);
+  const worked = all.reduce((sum, task) => sum + (task.kids.length ? 0 : elapsed(task) || 0), 0);
+  const kpi = (label, value, sub) => el("div", "kpi", el("small", "", label), el("span", "", value), sub ? el("span", "sub", sub) : null);
+  const kpis = el("div", "kpis", kpi("tokens", count(total)), kpi("time worked", span(worked)),
+    ...Object.entries(spend).sort((a, b) => b[1] - a[1]).map(([who, tokens]) => kpi(
+      `${mark(who)} ${who}`, count(tokens),
+      budgets[who] ? `${((tokens / budgets[who]) * 100).toFixed(1)}% of ${count(budgets[who])}` : `${Math.round((tokens / total) * 100)}% of spend`)));
   document.getElementById("summary").replaceChildren(
     el("div", "top", el("h1", "", data.name), el("span", "mute", last ? `updated ${when(last.ts)}` : ""),
       el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
-    el("div", "overall", bar(live.length ? done / live.length : 0)), chips);
+    el("div", "overall", bar(live.length ? done / live.length : 0)), chips, kpis);
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
   const view = document.getElementById("view");
