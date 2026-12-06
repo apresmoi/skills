@@ -7,6 +7,8 @@ export const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const FIELDS = ["url", "name", "gpu", "lease", "jobs", "vllm", "uptime_s", "started", "notebook"];
 
 export function beat(prev, body, now) {
+  // A new runtime that reuses a name must not inherit the old one's queued commands (a release would stop it).
+  if (prev && body?.started !== undefined && prev.started !== body.started) prev = undefined;
   const rec = { first_seen: prev?.first_seen ?? now, last_seen: now, commands: [] };
   for (const k of FIELDS) if (body?.[k] !== undefined) rec[k] = body[k];
   if (typeof rec.url !== "string" || !/^https:\/\/[a-z0-9.-]+$/.test(rec.url)) throw new Error("url must be an https origin");
