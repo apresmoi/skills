@@ -33,7 +33,8 @@ const DEFAULT_PORT = 47831;
 const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 60 * 1000);
 const USAGE_TTL_MS = Math.max(1000, Number(process.env.WORK_TRACKER_USAGE_TTL_MS) || 15000);
 const ARCH_TTL_MS = Math.max(2000, Number(process.env.WORK_TRACKER_ARCH_TTL_MS) || 20000);
-const HEARTBEAT_TTL_MS = 30 * 60 * 1000;
+const HEARTBEAT_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_TOUCHES_PER_THREAD = 150;
 const VERSION = hubVersion(SKILL_DIR);
 const TOKEN = crypto.randomBytes(32).toString("hex");
 
@@ -125,7 +126,22 @@ function activeHeartbeats(slug) {
   const list = [];
   for (const [k, hb] of map) {
     if (now - Date.parse(hb.at) > HEARTBEAT_TTL_MS) { map.delete(k); continue; }
-    list.push(hb);
+    const touches = [];
+    if (hb.touchMap) {
+      for (const [f, info] of hb.touchMap) {
+        if (now - Date.parse(info.at) > HEARTBEAT_TTL_MS) { hb.touchMap.delete(f); continue; }
+        touches.push({ file: f, at: info.at, kind: info.kind, tool: info.tool });
+      }
+    }
+    list.push({
+      at: hb.at,
+      thread: hb.thread,
+      agent: hb.agent,
+      provider: hb.provider,
+      tool: hb.tool,
+      file: hb.file,
+      touches,
+    });
   }
   return list.length ? list : null;
 }
@@ -147,7 +163,14 @@ function loadUsage(entry) {
 function loadArch(entry, { refresh = false } = {}) {
   const now = Date.now();
   if (!refresh && entry.arch && now - entry.archAt < ARCH_TTL_MS) return entry.arch;
-  entry.arch = scanRepoArch(entry.tracker, { heartbeats: activeHeartbeats(entry.slug) || [] });
+  entry.cache.sync();
+  const workingTasks = [...entry.cache.tasks.values()]
+    .filter((t) => t.kind !== "wish" && t.status === "working")
+    .map((t) => ({ id: t.id, title: t.title, agent: t.agent || null, model: t.model || null, thread: t.thread || null, updatedAt: t.updatedAt || null }));
+  entry.arch = scanRepoArch(entry.tracker, {
+    heartbeats: activeHeartbeats(entry.slug) || [],
+    workingTasks,
+  });
   entry.archAt = now;
   return entry.arch;
 }
@@ -321,9 +344,11 @@ const server = http.createServer(async (req, res) => {
       if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
       const level = url.searchParams.get("level") || "subsystems";
       const scope = url.searchParams.get("scope") || "";
+      const windowParam = url.searchParams.get("window");
+      const windowMin = windowParam != null && windowParam !== "" ? Math.max(0, Number.parseInt(windowParam, 10) || 0) : 60;
       const refresh = url.searchParams.get("refresh") === "1";
       const scan = loadArch(entry, { refresh });
-      return sendJson(req, res, 200, projectArch(scan, { level, scope }));
+      return sendJson(req, res, 200, projectArch(scan, { level, scope, windowMin }));
     }
 
     if (req.method === "GET" && sub.startsWith("media/")) {
@@ -382,9 +407,28 @@ const server = http.createServer(async (req, res) => {
       if (!heartbeats.has(slug)) heartbeats.set(slug, new Map());
       const at = new Date().toISOString();
       const prev = heartbeats.get(slug).get(key);
-      const file = typeof sent.file === "string" && sent.file ? sent.file : (prev?.file || null);
-      heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent: sent.agent || null, tool: sent.tool || null, file });
-      if (file && file !== prev?.file && repos.has(slug)) repos.get(slug).archAt = 0;
+      const touchMap = prev?.touchMap instanceof Map ? prev.touchMap : new Map();
+      const incomingFiles = Array.isArray(sent.files)
+        ? sent.files.filter((f) => typeof f === "string" && f)
+        : (typeof sent.file === "string" && sent.file ? [sent.file] : []);
+      const kind = sent.kind === "edit" || sent.kind === "read" ? sent.kind : "other";
+      let touchedNew = false;
+      for (const f of incomingFiles) {
+        const old = touchMap.get(f);
+        // Never downgrade an edit touch to a read touch within the same window.
+        const mergedKind = old?.kind === "edit" && kind !== "edit" ? "edit" : kind;
+        touchMap.set(f, { at, kind: mergedKind, tool: sent.tool || null });
+        if (!old || old.kind !== mergedKind) touchedNew = true;
+      }
+      if (touchMap.size > MAX_TOUCHES_PER_THREAD) {
+        const oldest = [...touchMap.entries()].sort((a, b) => a[1].at.localeCompare(b[1].at));
+        for (const [k] of oldest.slice(0, touchMap.size - MAX_TOUCHES_PER_THREAD)) touchMap.delete(k);
+      }
+      const file = incomingFiles[0] || prev?.file || null;
+      const agent = sent.agent || prev?.agent || null;
+      const provider = sent.provider || prev?.provider || (agent === "agy" ? "gemini" : (agent === "codex" ? "openai" : agent));
+      heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent, provider, tool: sent.tool || null, file, touchMap });
+      if ((touchedNew || (file && file !== prev?.file)) && repos.has(slug)) repos.get(slug).archAt = 0;
       return sendJson(req, res, 200, { ok: true, at });
     } catch (error) {
       return sendJson(req, res, 400, { error: error.message });

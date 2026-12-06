@@ -82,6 +82,38 @@ function emitResponse(agent, eventName, lines) {
   console.log(text);
 }
 
+function providerFor(agent) {
+  if (agent === "agy" || agent === "gemini") return "gemini";
+  if (agent === "codex" || agent === "openai") return "openai";
+  if (agent === "grok") return "grok";
+  if (agent === "deepseek") return "deepseek";
+  return "claude";
+}
+
+function classifyTool(tool) {
+  if (!tool) return "other";
+  if (/(write|edit|replace|patch|create|multi_?edit|notebook|apply_?patch|save)/i.test(tool)) return "edit";
+  if (/(read|view|grep|find|search|glob|list|cat|ls)/i.test(tool)) return "read";
+  return "other";
+}
+
+function extractFiles(rawArgs) {
+  if (!rawArgs || typeof rawArgs !== "object") return [];
+  const out = [];
+  for (const k of ["file_path", "Path", "path", "target_file", "TargetFile", "filePath", "AbsolutePath"]) {
+    if (typeof rawArgs[k] === "string" && rawArgs[k].trim()) out.push(rawArgs[k].trim());
+  }
+  for (const k of ["files", "paths", "TargetFiles"]) {
+    if (Array.isArray(rawArgs[k])) {
+      for (const item of rawArgs[k]) {
+        if (typeof item === "string" && item.trim()) out.push(item.trim());
+        else if (item && typeof item.path === "string") out.push(item.path.trim());
+      }
+    }
+  }
+  return [...new Set(out)].slice(0, 12);
+}
+
 async function main() {
   let payload = null;
   try {
@@ -90,6 +122,7 @@ async function main() {
   } catch {}
 
   const agent = detectAgent(payload, process.env, parseAgentArg());
+  const provider = providerFor(agent);
   const eventName = payload?.hookEventName || payload?.hook_event_name || process.env.GROK_HOOK_EVENT || "";
   const cwd = payload?.cwd
     || (Array.isArray(payload?.workspacePaths) && payload.workspacePaths[0])
@@ -110,7 +143,9 @@ async function main() {
     || null;
   const tool = payload?.toolCall?.name || payload?.tool_name || null;
   const rawArgs = payload?.toolCall?.args || payload?.tool_input || {};
-  const file = rawArgs.file_path || rawArgs.Path || rawArgs.path || rawArgs.target_file || rawArgs.TargetFile || null;
+  const files = extractFiles(rawArgs);
+  const file = files[0] || null;
+  const kind = classifyTool(tool);
 
   const hub = readServer(process.env);
   if (hub) {
@@ -121,7 +156,16 @@ async function main() {
       await fetch(`http://127.0.0.1:${hub.port}/api/heartbeat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Tracker-Token": hub.token },
-        body: JSON.stringify({ slug, thread, agent, tool, ...(typeof file === "string" ? { file } : {}) }),
+        body: JSON.stringify({
+          slug,
+          thread,
+          agent,
+          provider,
+          tool,
+          kind,
+          ...(file ? { file } : {}),
+          ...(files.length ? { files } : {}),
+        }),
         signal: AbortSignal.timeout(150),
       });
     } catch {

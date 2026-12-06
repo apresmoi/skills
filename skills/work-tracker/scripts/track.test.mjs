@@ -622,20 +622,51 @@ test("polyglot architecture scanner detects JS/Python/Rust imports, cycles, boun
   write("crates/sim/src/lib.rs", "mod grid;\npub fn step() { grid::tick(); }\n");
   write("crates/sim/src/grid.rs", "pub fn tick() {}\n");
 
+  const nowIso = new Date().toISOString();
+  const staleIso = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
   const scan = scanRepoArch(tracker, {
-    heartbeats: [{ agent: "claude", thread: "t1", file: path.join(root, "src/core/engine.ts"), at: new Date().toISOString() }],
+    heartbeats: [
+      {
+        agent: "claude",
+        provider: "claude",
+        thread: "t1",
+        file: path.join(root, "src/core/engine.ts"),
+        at: nowIso,
+        touches: [
+          { file: path.join(root, "src/core/engine.ts"), at: nowIso, kind: "edit", tool: "Edit" },
+          { file: path.join(root, "src/core/helper.ts"), at: staleIso, kind: "edit", tool: "Edit" },
+        ],
+      },
+      {
+        agent: "agy",
+        provider: "gemini",
+        thread: "t2",
+        file: path.join(root, "src/ui/panel.ts"),
+        at: nowIso,
+        touches: [{ file: path.join(root, "src/ui/panel.ts"), at: nowIso, kind: "edit", tool: "edit_file" }],
+      },
+    ],
   });
   assert.equal(scan.totalFiles, 7);
   assert.ok(scan.totalEdges >= 5, `expected >=5 polyglot edges, got ${scan.totalEdges}`);
   assert.equal(scan.fileCycles.length, 1);
   assert.deepEqual([...scan.fileCycles[0]].sort(), ["src/core/engine.ts", "src/core/helper.ts"]);
 
-  const sub = projectArch(scan, { level: "subsystems" });
+  const sub = projectArch(scan, { level: "subsystems", windowMin: 15 });
   const coreNode = sub.nodes.find((n) => n.id === "src/core");
   assert.ok(coreNode, "expected src/core subsystem node");
   assert.deepEqual(coreNode.agents, ["claude"]);
+  assert.equal(coreNode.shortLabel, "core");
+  assert.equal(coreNode.agentEdits, 1, "stale 3h edit should be excluded by 15m window");
+  assert.ok(sub.agentZones.some((z) => z.provider === "claude" && z.nodes.includes("src/core") && z.edits === 1));
+  assert.ok(sub.agentZones.some((z) => z.provider === "gemini" && z.nodes.includes("src/ui") && z.edits === 1));
   assert.ok(sub.violations.some((v) => v.rule === "core-isolation" && v.from === "src/core" && v.to === "src/ui"));
   assert.ok(sub.tree.length >= 3, "expected hierarchical code tree");
+
+  // Scoped subsystems drill-down keeps module aggregation when multiple sub-modules exist inside a package.
+  const scopedSub = projectArch(scan, { level: "subsystems", scope: "src", windowMin: 60 });
+  assert.equal(scopedSub.level, "subsystems");
+  assert.deepEqual(scopedSub.nodes.map((n) => n.id).sort(), ["src/core", "src/ui"]);
 
   // Files projection exposes clusters, node.cluster, and edge.crossCluster for the force-directed constellation.
   const filesProj = projectArch(scan, { level: "files" });
