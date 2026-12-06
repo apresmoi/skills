@@ -92,6 +92,7 @@ export function init(root, name) {
   const tracker = path.join(root, DIR);
   fs.mkdirSync(tracker, { recursive: true });
   fs.copyFileSync(PAGE, path.join(tracker, "index.html"));
+  fs.cpSync(path.join(path.dirname(PAGE), "icons"), path.join(tracker, "icons"), { recursive: true });
   const fresh = !fs.existsSync(path.join(tracker, "events.jsonl"));
   if (fresh) {
     fs.writeFileSync(path.join(tracker, "events.jsonl"), "");

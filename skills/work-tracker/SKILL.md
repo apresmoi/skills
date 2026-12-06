@@ -12,6 +12,7 @@ of work there as it happens. The user watches the page instead of asking for sta
 track.mjs --append-->  .tracker/events.jsonl   (the history, only ever grows)
                  \-->  .tracker/events.js      (same rows, rebuilt for the page)
                        .tracker/index.html     (reloads events.js every 3 s)
+                       .tracker/icons/         (provider logos for the page)
 ```
 
 `T` below means `node ~/.claude/skills/work-tracker/scripts/track.mjs`.
