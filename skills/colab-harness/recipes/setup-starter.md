@@ -8,11 +8,13 @@ chosen once as a preference and overridable per run:
 
 | starter | who clicks | needs | headless |
 |---|---|---|---|
-| `playwright` (recommended) | a Chrome profile owned by the skill, signed in with exported cookies | a Playwright install on the machine, a one-time cookie export | yes |
+| `cli` (recommended) | nobody: Google's official Colab CLI asks for the runtime | `uv tool install google-colab-cli`, one Google sign-in | no browser at all |
+| `playwright` | a Chrome profile owned by the skill, signed in with exported cookies | a Playwright install on the machine, a one-time cookie export | yes |
 | `chrome` | the agent, through the Claude in Chrome extension | that tool in the session, the extension on the same claude.ai account as the terminal | no |
 
 ```bash
-node colab.mjs config set starter playwright     # or chrome; asked once if unset
+node colab.mjs config set starter cli            # or playwright / chrome; asked once if unset
+node colab.mjs config set gpu A100,L4            # cli: GPUs tried in this order
 node colab.mjs start                             # uses the preference
 node colab.mjs start --via chrome                # this one in Chrome
 node colab.mjs start --via playwright --gpu L4   # this one in Playwright
@@ -21,6 +23,15 @@ node colab.mjs start --via playwright --gpu L4   # this one in Playwright
 **Agent rules.** Never ask the user for a URL. If no starter is set, ask
 once which they want and save it. If the chosen starter cannot work in this
 session (no extension tool, no Playwright), say so and offer the other.
+
+## CLI starter: Google's Colab CLI
+
+`colab-cli-start.mjs` runs `colab new -s runner-YYMMDD-gpu-n --gpu G` for each GPU in order, uploads the
+worker's keys (harness token, registry address, HF token) as a private file the worker deletes on start,
+and runs the notebook's worker cell with `colab exec`, detached. The worker registers like a notebook one.
+One-time sign-in: run `colab usage`; it prints a Google link and waits for the code (an agent passes the
+code from a private prompt, never from chat). Observed 2026-12-06: H100 rejected (needs Pro+), A100
+HTTP 503 when full, L4 ready in seconds. `colab sessions` lists runtimes; `colab stop -s NAME` ends one.
 
 ## Playwright starter: Google auth by cookie export
 

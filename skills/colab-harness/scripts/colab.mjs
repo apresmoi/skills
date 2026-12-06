@@ -26,7 +26,7 @@ const USAGE = `colab-harness — use a Colab GPU runtime from here.
   node colab.mjs init                        generate the shared token once (store it as Colab secret HARNESS_TOKEN)
   node colab.mjs check                       START HERE: every prerequisite as OK/WARN/MISSING with its fix, runtimes up,
                                              and the next command. Exit 0 ready, 1 no runtime, 2 setup incomplete.
-  node colab.mjs start [--via playwright|chrome] [--gpu L4] [--headed]
+  node colab.mjs start [--via cli|playwright|chrome] [--gpu A100,L4] [--headed]
                                              start a runtime with no human: playwright drives a dedicated Google-signed-in
                                              Chrome profile headless; chrome means the agent drives the Claude extension
   node colab.mjs config [set starter playwright|chrome | set gpu L4 | set relay <url> | show]   preferences (~/.colab-harness/config.json)
@@ -609,7 +609,7 @@ const main = async () => {
 
   if (cmd === "config") {
     const cfg = await loadConfig(); const [sub, key, value] = rest;
-    if (sub === "set") { if (!["starter", "gpu", "relay"].includes(key)) die("config set starter playwright|chrome | config set gpu L4 | config set relay <url>"); if (key === "relay" && !/^https:\/\//.test(value ?? "")) die("relay must be an https address"); if (key === "starter" && !["playwright", "chrome"].includes(value)) die("starter must be playwright or chrome"); cfg[key] = value; await saveConfig(cfg); }
+    if (sub === "set") { if (!["starter", "gpu", "relay"].includes(key)) die("config set starter cli|playwright|chrome | config set gpu A100,L4 | config set relay <url>"); if (key === "relay" && !/^https:\/\//.test(value ?? "")) die("relay must be an https address"); if (key === "starter" && !["cli", "playwright", "chrome"].includes(value)) die("starter must be cli, playwright or chrome"); cfg[key] = value; await saveConfig(cfg); }
     console.log(JSON.stringify(cfg, null, 2)); return;
   }
 
@@ -669,7 +669,12 @@ repeat steps 2 and 3.`); return;
     if (via === "chrome") {
       await chromeStart();return;
     }
-    if (via !== "playwright") die("--via must be playwright or chrome");
+    if (via === "cli") {   // Google's Colab CLI: no browser (scripts/colab-cli-start.mjs)
+      const code = await new Promise((resolve, reject) => { const p = spawn(process.execPath, [path.join(SCRIPTS, "colab-cli-start.mjs"), "--session", SESSION_NAME, "--gpu", opt.gpu ?? cfg.gpu ?? "A100,L4"], { stdio: "inherit" }); p.once("error", reject); p.once("exit", resolve); });
+      if (code !== 0) die("start failed: no runtime from the Colab CLI", 1);
+      console.error("next: node colab.mjs connect"); return;
+    }
+    if (via !== "playwright") die("--via must be cli, playwright or chrome");
     // Detached: colab-start keeps the notebook tab open (the watchdog cell) until the runtime dies.
     const { openSync } = await import("node:fs"); await mkdir(HOME, { recursive: true, mode: 0o700 });
     const logFile = path.join(HOME, `start-${SESSION_NAME}-${Date.now()}.log`); const fd = openSync(logFile, "a");
@@ -714,6 +719,7 @@ repeat steps 2 and 3.`); return;
     else wrn("hugging face (local)", tok ? "token rejected" : "no login", "hf auth login (or HF_TOKEN); until then connect only finds runtimes the local starter brought up");
     const starter = cfg.starter;
     if (!starter) miss("starter", "no preference", "ask the user once: playwright (headless, own cookie-seeded profile) or chrome (the Claude extension); node colab.mjs config set starter <choice>");
+    else if (starter === "cli") { let v = ""; try { v = execFileSync("colab", ["version"], { stdio: ["ignore", "pipe", "ignore"], timeout: 20000 }).toString().trim(); } catch { /* missing */ } if (v) ok("starter", `cli · Google's Colab CLI (${v.replace(/^Version:\s*/, "")}), no browser; GPUs tried in order: ${cfg.gpu ?? "A100,L4"}`); else miss("starter", "cli chosen but the colab command is missing", "uv tool install google-colab-cli, then run `colab usage` once to sign in"); }
     else if (starter === "chrome") ok("starter", "chrome · the agent drives the Claude in Chrome extension (needs that tool in this session and the same claude.ai account as the terminal); fallback: start --via playwright");
     else if (starter === "playwright") {
       let pwRoot = null; const roots = [process.env.PLAYWRIGHT_ROOT, path.join(SCRIPTS, ".."), ...(cfg.playwright_roots ?? []), process.cwd()].filter(Boolean);
