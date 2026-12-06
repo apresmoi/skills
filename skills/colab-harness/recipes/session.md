@@ -5,18 +5,11 @@
 `node colab.mjs check` first. If it says READY, skip to the jobs. If it says
 NO RUNTIME:
 
-1. `node colab.mjs start` (add `--via chrome` or `--via playwright` to
-   override the preference, `--gpu T4` for a cheaper card). With the
-   playwright starter this is headless and prints the tunnel URL after
-   about two minutes; the process stays alive in the background holding
-   the notebook tab open for the lease watchdog and exits when the runtime
-   is gone (log: `~/.colab-harness/start.log`). With the chrome starter the
-   agent does the clicks itself: open the notebook link in a fresh tab,
-   Runtime → Change runtime type → **L4**, Run all, "Run anyway".
-   Auth or starter problems: `recipes/setup-starter.md`.
-2. About two minutes later the notebook has published its tunnel URL to
-   `<hf-user>/colab-harness-state` (private dataset repo, using the
-   `HF_TOKEN` secret). Then, from `scripts/`:
+1. `node colab.mjs start --gpu A100,L4` (the list is tried in order). The CLI
+   starter needs no browser: it prints `runtime up: <url> (<worker>)` once the
+   worker has registered, usually within four minutes (log:
+   `~/.colab-harness/cli-start/<worker>.log`). Problems: `recipes/setup-starter.md`.
+2. Then, from `scripts/`:
 
    ```bash
    node colab.mjs connect                # finds the published URL; needs a local HF login (hf auth login)

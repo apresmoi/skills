@@ -1,14 +1,15 @@
 # Workers: the one-form notebook and the registry
 
-The notebook is one form and one play button. The user starts it; nobody
-harnesses a browser. Each runtime then registers itself as a **worker** in a
+The notebook is one form and one play button. `node colab.mjs start` runs the
+same worker code through Google's Colab CLI, so nobody presses play or harnesses
+a browser; a user can still start one by hand from the notebook. Each runtime then registers itself as a **worker** in a
 small Cloudflare Worker (the registry), which is the one fixed address that
 knows what is up.
 
 ```
      You                     Agent on your machine
       │                        │                 │
-      │ press play             │ who is up?      │ jobs and data
+      │ colab.mjs start        │ who is up?      │ jobs and data
       ▼                        ▼ keep, release   │ (direct tunnel)
 ┌───────────┐   reports   ┌────────────┐         │
 │   Colab   │ ──────────▶ │  Registry  │         │

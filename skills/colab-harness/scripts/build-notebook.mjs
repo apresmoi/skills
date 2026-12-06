@@ -51,7 +51,7 @@ MOUNT_DRIVE = False  #@param {type:"boolean"}
 #@markdown Mount Google Drive for model caches (needs a consent click every runtime).
 DRIVE_CACHE_DIR = "colab-harness"  #@param {type:"string"}
 
-import html, json, os, re, secrets, subprocess, sys, time, urllib.request
+import html, json, os, re, secrets, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 from IPython.display import HTML, display
 
@@ -207,9 +207,23 @@ if not TOKEN_FROM_SECRET:
     print("connect with: node colab.mjs connect", url, HARNESS_TOKEN)
 
 # 6) Keep alive: refresh the panel, report to the registry, stop when the lease runs out.
-tick = restarts = 0
+def tunnel_answers(u):
+    # Any reply from the harness (even 401) means the tunnel works; Cloudflare's own 5xx or no reply means it is dead.
+    try:
+        urllib.request.urlopen(u + "/health", timeout=15)
+        return True
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except Exception:
+        return False
+
+tick = restarts = misses = 0
 while True:
     try:
+        if tick % 12 == 11:   # a quick tunnel can go dead while cloudflared keeps running, so probe it from outside
+            misses = 0 if tunnel_answers(url) else misses + 1
+            if misses >= 3:
+                say("tunnel stopped answering; reopening"); tunnel_proc.kill(); tunnel_proc.wait(); misses = 0
         if tunnel_proc.poll() is not None:
             restarts += 1
             say("tunnel died (restart %d); reopening" % restarts)

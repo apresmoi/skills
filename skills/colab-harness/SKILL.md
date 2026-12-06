@@ -1,73 +1,42 @@
 ---
 name: colab-harness
-description: Use a Google Colab GPU runtime (L4/T4, Colab Pro) as a job server driven entirely from the local machine through a cloudflared tunnel — faster-whisper transcription, pyannote diarization, YouTube audio download, a vLLM OpenAI-compatible endpoint, LoRA training pushed to private Hugging Face repos, DSPy compiles, and a catalog of what was trained. The agent starts the runtime itself (Google's Colab CLI by default, or headless Playwright, or Claude in Chrome) and finds its URL itself; after one-time setup the user only says what to run. Use when the user asks to run, train, transcribe, diarize, or serve something on Colab, or asks what models were trained.
+description: Use a Google Colab GPU runtime (A100/L4/T4, Colab Pro) as a job server driven entirely from the local machine through a cloudflared tunnel: faster-whisper transcription, pyannote diarization, YouTube audio download, a vLLM OpenAI-compatible endpoint, LoRA training pushed to private Hugging Face repos, DSPy compiles, and a catalog of what was trained. The agent starts the runtime itself with Google's Colab CLI (no browser) and finds its URL itself; after one-time setup the user only says what to run. Use when the user asks to run, train, transcribe, diarize, or serve something on Colab, or asks what models were trained.
 ---
 
 # colab-harness
 
-After one-time setup (three secrets, see the setup recipes) the user's whole
-instruction is "run X on Colab". Everything else is the agent's job:
+After one-time setup the user's whole instruction is "run X on Colab". Everything
+else is the agent's job, with no browser and no clicks:
 
 ```
-       you: "run the training on colab" ←───────┐
-                        ↓                       │
-      agent: node colab.mjs check               │
-                        ↓                       │
-  no runtime → node colab.mjs start             │
-  (playwright headless, or the agent in Chrome) │
-                        ↓                       │
-  Colab: fresh VM, fresh random tunnel URL,     │
-  published to a private HF dataset repo        │ next task: same, from zero
-                        ↓                       │
-      agent: node colab.mjs connect             │
-             (finds the URL itself)             │
-                        ↓                       │
-      jobs: script --push / transcribe / vllm   │
-                        ↓                       │
-      agent: node colab.mjs release ────────────┘
+  node colab.mjs start --gpu A100,L4     Google's Colab CLI asks for each GPU in order,
+        │                                sends the keys as a private file, runs the
+        │                                worker; it names it runner-YYMMDD-gpu-n
+        ▼
+  Colab worker (GPU) ──reports──▶ registry (Cloudflare, the user's own account)
+        │                                │
+        │                                ▼
+        │                         node colab.mjs workers / connect
+        ▼
+  jobs: script / transcribe / vllm  ──▶  fetch  ──▶  workers release <id>
 ```
 
 **Start every task with `node colab.mjs check`.** Every prerequisite comes
-back as OK, WARN or MISSING with its fix, then the runtimes that are up or
-published, then the next command. Exit 0: something to use. 1: configured,
-start a runtime. 2: setup incomplete; do the MISSING items in this order:
-`recipes/setup-token.md`, `recipes/setup-hf.md`, `recipes/setup-starter.md`
-(YouTube cookies only when a download is needed; `recipes/workers.md` for the
-optional worker registry, where the user starts runtimes by hand from a one-form
-notebook and `workers` / `connect` find them). Anything that fails after
-that: `recipes/troubleshooting.md`, indexed by the exact error text.
+back as OK, WARN or MISSING with its fix, then the workers that are up, then
+the next command. Exit 0: something to use. 1: configured, start a runtime.
+2: setup incomplete; do the MISSING items in this order:
+`recipes/setup-token.md`, `recipes/setup-hf.md`, `recipes/workers.md` (the
+registry), `recipes/setup-starter.md` (the CLI). YouTube cookies only when a
+download is needed. Anything that fails after that: `recipes/troubleshooting.md`.
 
-Why there is a "start the runtime" step at all: Colab has no API to
-allocate a VM, so a browser must click Run all once per session, and every
-session gets a new random tunnel address. Both are absorbed: `start` does
-the click through the configured *starter* (playwright: the skill's own
-cookie-seeded Chrome profile, headless; chrome: the agent driving the
-Claude in Chrome extension), and the notebook publishes the address to
-`<hf-user>/colab-harness-state` (private) so `connect` needs no argument.
-Never ask the user for a URL. Ask once which starter they prefer if none is
-set; accept "this one in chrome" / "this one in playwright" as `--via`.
-
-With the optional worker registry the user starts runtimes by hand from a
-one-form notebook and the agent only finds and uses them (`recipes/workers.md`):
-
-```
-     You                     Agent on your machine
-      │                        │                 │
-      │ press play             │ who is up?      │ jobs and data
-      ▼                        ▼ keep, release   │ (direct tunnel)
-┌───────────┐   reports   ┌────────────┐         │
-│   Colab   │ ──────────▶ │  Registry  │         │
-│   worker  │ ◀────────── │ Cloudflare │         │
-│   (GPU)   │   commands  └────────────┘         │
-│           │ ◀──────────────────────────────────┘
-└───────────┘
-      │ models, checkpoints, big datasets
-      ▼
-┌───────────┐
-│  Hugging  │
-│   Face    │
-└───────────┘
-```
+**Starting a runtime** is `node colab.mjs start --gpu <list>` with the `cli`
+starter (`uv tool install google-colab-cli`, one Google sign-in). It prints
+`runtime up: <url> (<worker>)`; stop one with `colab stop -s <worker>` or
+`node colab.mjs workers release <worker>`. Seen on Colab Pro (2026-12-06):
+H100 refused (needs Pro+), A100 often full (HTTP 503 after about 3 minutes),
+L4 up in seconds, so `A100,L4` falls through to L4. The playwright and chrome
+starters remain only as fallbacks; they failed on cookie blocks and click
+handling. Never ask the user for a URL or to press play.
 
 All commands live in `scripts/colab.mjs`; `node colab.mjs --help` lists
 them. Each task below has one recipe; read only the one you need.
@@ -75,7 +44,7 @@ them. Each task below has one recipe; read only the one you need.
 | Task | Recipe |
 |---|---|
 | First-time setup: the shared token as a Colab secret | `recipes/setup-token.md` |
-| How runtimes get started: the starter preference (playwright, headless, cookie-seeded / chrome), Google auth by cookie export, debugging lost auth | `recipes/setup-starter.md` |
+| How runtimes get started: the Colab CLI starter (default), the browser fallbacks | `recipes/setup-starter.md` |
 | Hugging Face token: gated models (Gemma, pyannote) and pushing adapters to private repos | `recipes/setup-hf.md` |
 | YouTube downloads: the cookie file | `recipes/setup-youtube-cookies.md` |
 | Start a session, connect, keep it alive, survive a lost runtime (`--supervise`), release it, run several | `recipes/session.md` |
@@ -87,9 +56,8 @@ them. Each task below has one recipe; read only the one you need.
 
 ## Hard rules for an agent
 
-Concurrent sessions need distinct notebook documents; session names alone do not create separate VMs.
-Before starting a notebook copy, clear copied outputs and enable its configured secret access.
-Reject copied tunnel URLs: verify the new runtime started after launch before connecting.
+Each worker is its own CLI session; run several by starting several (`start` picks a free name).
+Read a worker's progress from the registry (`workers`), never from a copied tunnel URL.
 For unattended Drive logs, a configured `RCLONE_CONFIG` secret can replace mount consent.
 Let VM code consume it without displaying its value; verify a private write/read round trip.
 Batch checkpoint publications to respect repository commit limits; never commit once per dependency.
@@ -98,9 +66,8 @@ Structured-output distillation pilots must exercise nested output and match trai
 1. **Never type a credential into Colab or read one off a page.** The
    harness token is pasted by the user once; the YouTube cookie file is
    seeded by the user and never opened, printed, or copied by an agent.
-   Google auth for the playwright starter is a cookie export the user
-   installs with `auth install`; same rules as the YouTube file. Reading
-   the tunnel URL off the notebook page is allowed but no longer needed.
+   The CLI starter uploads the keys as a file the worker reads and deletes;
+   it never prints them.
 2. **A runtime costs compute units every minute.** Build the inputs first
    (dataset, scripts, config, a local dry run of the job script) and only
    then `start`; a VM waiting for data burns units and its idle lease
@@ -168,5 +135,7 @@ Exercised live on Colab Pro on 2026-09-13: every job kind, vLLM throughput,
 the kill switch, YouTube with a real cookie file, `--push` to a private
 Hugging Face repo with the catalog card, `models sync` from the hub, and
 the full zero-touch loop with the playwright starter (headless start,
-secret prompts answered, bare `connect`, `release`). Not yet verified: gated
-models through vLLM, and the streamed `fetch` retry against a slow tunnel.
+secret prompts answered, bare `connect`, `release`). On 2026-12-06 the CLI
+starter: A100 refused as full, L4 worker registered, about 4 minutes end to end.
+Not yet verified: gated models through vLLM, the streamed `fetch` retry against a
+slow tunnel, and the worker reopening a tunnel that stops answering from outside.
