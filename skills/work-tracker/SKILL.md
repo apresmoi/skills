@@ -13,6 +13,7 @@ track.mjs --append-->  .tracker/events.jsonl   (the history, only ever grows)
                  \-->  .tracker/events.js      (same rows, rebuilt for the page)
                        .tracker/index.html     (reloads events.js every 3 s)
                        .tracker/icons/         (provider logos for the page)
+                       .tracker/inbox.js       (only while `inbox` waits for answers)
 ```
 
 `T` below means `node ~/.claude/skills/work-tracker/scripts/track.mjs`.
@@ -53,6 +54,22 @@ T show                                                   # the tree as text
 `T budget claude 300M` sets a provider's token budget, so the page can show the
 percent of that subscription used. Without a budget it shows each provider's share of the spend.
 
+## Ask the owner
+
+```bash
+T ask data "Keep the old files?" --options "keep|delete|archive"   # sets the task waiting
+T ask name "What should we call it?"                                # no options: free text only
+T inbox                                                             # waits, prints the answers, exits
+```
+
+The page shows the questions one at a time in the waiting box (`3 of 11`, prev and next, arrow keys,
+1-9 to pick), each with its options and a box for detail. Picking an option moves to the next unanswered one.
+Once every question has an answer they are sent at once; before that, `send answers (n)` sends the ones so far.
+A send records an `answer` row per task
+and `inbox` prints one line each (`data: Keep the old files? -> archive; only the 2024 ones`), then exits.
+`inbox` listens on 127.0.0.1 only and needs the token it writes to `inbox.js`, so other web pages cannot post.
+An answered task shows as answered, waiting on the agent, until its status changes.
+
 Time is measured for you: from the first `working` to the status that ends it.
 
 | Status | Meaning |
@@ -85,10 +102,13 @@ such as API calls, remote jobs or other tools.
 - Notes are short facts. Never put secrets or private data in them.
 - Write for a skim, never a paragraph. A `waiting` task reads: TLDR line, one bullet per option in
   plain words (what it does), then the decision needed. Prefer `T ask` with `--options` for choices.
+- When a task waits on the owner with a question, keep `T inbox` running as a background command.
+  Its exit brings the answers. Act on them, change the task's status, and start it again while questions remain.
 
 ## What the page shows
 
 - Waiting on you: a highlighted box at the top and a count in the browser tab title.
+  Questions show one at a time with their options and a detail box; sending says when the agent is not listening and keeps the answers.
 - A live mark with how long ago the last change was; it turns orange if the file stops loading.
 - A summary: percent done, a stacked bar (done, working, next), counts by status, total tokens, time worked,
   and tokens per provider with the percent of its budget.
