@@ -10,6 +10,7 @@ Antigravity, or dropped in by hand anywhere that reads `SKILL.md`.
 | [`colab-harness`](skills/colab-harness/SKILL.md) | Use a Colab GPU runtime as a job server from your machine through a cloudflared tunnel: transcription and diarization, YouTube audio, a vLLM OpenAI endpoint, LoRA training pushed to private Hugging Face repos with a training report, DSPy compiles, a catalog of trained models, and jobs that survive a lost runtime. The agent starts the runtime itself (headless Playwright or Claude in Chrome), or you press play on a one-form notebook and the runtime registers itself in a small Cloudflare Worker the agent reads; after setup you only say what to run. |
 | [`arrow-diagram`](skills/arrow-diagram/SKILL.md) | Render aligned ASCII arrow diagrams (fan-out, fan-in, decision trees, retry loops, nesting) from a small JSON spec. Width-aware for CJK and emoji labels; refuses shapes it cannot draw instead of half-drawing them. |
 | [`deep-research`](skills/deep-research/SKILL.md) | Run a deep-research prompt through a logged-in ChatGPT Pro or SuperGrok session in a real Chrome, wait for the report, and capture it into an intake file. Runs inside a dedicated project so it never clutters chat history. |
+| [`work-tracker`](skills/work-tracker/SKILL.md) | Keep a live local page of a project's work: now, next, the task tree with branches, progress and history, drawn from an append-only event file in a git-ignored `.tracker/` folder. |
 
 ## Install
 
@@ -48,6 +49,7 @@ ln -s ~/Documents/skills/skills/harness-coding-agents ~/.claude/skills/harness-c
 ln -s ~/Documents/skills/skills/deep-research         ~/.claude/skills/deep-research
 ln -s ~/Documents/skills/skills/arrow-diagram         ~/.claude/skills/arrow-diagram
 ln -s ~/Documents/skills/skills/colab-harness         ~/.claude/skills/colab-harness
+ln -s ~/Documents/skills/skills/work-tracker          ~/.claude/skills/work-tracker
 ```
 
 Swap `~/.claude/skills` for `~/.codex/skills` (Codex) or `~/.agents/skills`

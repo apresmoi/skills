@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work tracker</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --card: #ffffff; --ink: #1c1b19; --mute: #77736b; --line: #dcd8cf;
+    --planned: #a8a39a; --next: #8250df; --working: #1f6feb; --paused: #9a6700;
+    --waiting: #bc4c00; --stopped: #57606a; --dropped: #cf222e; --done: #1a7f37;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131312; --card: #1d1c1a; --ink: #eceae4; --mute: #98948b; --line: #35332f;
+      --planned: #6b675f; --next: #bc8cff; --working: #58a6ff; --paused: #d29922;
+      --waiting: #f0883e; --stopped: #8b949e; --dropped: #ff7b72; --done: #3fb950;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 16px 64px; background: var(--bg); color: var(--ink);
+    font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1040px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 12px; margin: 0 0 10px; color: var(--mute); text-transform: uppercase; letter-spacing: 0.08em; }
+  .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+  .fresh { color: var(--mute); font-size: 13px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--done); transition: width 0.4s; }
+  .overall { margin: 14px 0 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--mute); margin-bottom: 22px; }
+  .chips b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .dot {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 20px; height: 20px; border-radius: 50%; font-size: 11px; line-height: 1;
+    color: var(--card); background: var(--tone);
+  }
+  .focus { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 22px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .focus section { border-top: 3px solid var(--tone); }
+  .item { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; }
+  .item + .item { border-top: 1px solid var(--line); }
+  .empty { color: var(--mute); font-size: 13px; }
+  .tree { margin-bottom: 22px; overflow-x: auto; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  ul ul { margin-left: 9px; padding-left: 20px; border-left: 2px solid var(--line); }
+  li { position: relative; }
+  ul ul > li::before {
+    content: ""; position: absolute; left: -20px; top: 16px; width: 16px; height: 2px; background: var(--line);
+  }
+  ul ul > li:last-child::after {
+    content: ""; position: absolute; left: -22px; top: 18px; bottom: 0; width: 2px; background: var(--card);
+  }
+  .node { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; min-width: 260px; }
+  .text { min-width: 0; flex: 1; }
+  .title { font-weight: 600; }
+  .id { color: var(--mute); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; margin-left: 6px; }
+  .note { color: var(--mute); font-size: 13px; }
+  .state { color: var(--tone); font-size: 12px; font-weight: 600; margin-left: 6px; }
+  .share { display: flex; align-items: center; gap: 8px; max-width: 220px; margin-top: 4px; font-size: 12px; color: var(--mute); }
+  .share .bar { flex: 1; }
+  .closed > .node .title { font-weight: 400; color: var(--mute); }
+  .gone > .node .title { text-decoration: line-through; }
+  .row { display: grid; grid-template-columns: 118px 20px 1fr; gap: 8px; padding: 4px 0; font-size: 13px; align-items: start; }
+  .row time { color: var(--mute); font-variant-numeric: tabular-nums; }
+  .row + .row { border-top: 1px solid var(--line); }
+  @media (max-width: 520px) { .row { grid-template-columns: 20px 1fr; } .row time { grid-column: 2; } }
+</style>
+</head>
+<body>
+<main id="page"></main>
+<script>
+const GLYPH = { planned: "·", next: "→", working: "▶", paused: "⏸", waiting: "⏳", stopped: "⏹", dropped: "✗", done: "✓" };
+const FOCUS = [["working", "Now"], ["next", "Next"], ["waiting", "Waiting on you"]];
+const REFRESH_MS = 3000;
+
+function el(tag, name, ...kids) {
+  const node = document.createElement(tag);
+  if (name) node.className = name;
+  for (const kid of kids) if (kid != null && kid !== "") node.append(kid);
+  return node;
+}
+
+function dot(status) {
+  const node = el("span", "dot", GLYPH[status]);
+  node.style.setProperty("--tone", `var(--${status})`);
+  node.title = status;
+  return node;
+}
+
+function bar(share) {
+  const fill = el("i");
+  fill.style.width = `${Math.round(share * 100)}%`;
+  return el("div", "bar", fill);
+}
+
+function when(ts) {
+  return new Date(ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+// Replay the history into the current state of every task, in creation order.
+function fold(events) {
+  const tasks = new Map();
+  for (const event of events) {
+    if (!event.id) continue;
+    if (!tasks.has(event.id)) {
+      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kids: [] });
+    }
+    const task = tasks.get(event.id);
+    for (const field of ["title", "parent", "status", "progress", "note"]) {
+      if (event[field] != null) task[field] = event[field];
+    }
+  }
+  const roots = [];
+  for (const task of tasks.values()) {
+    const parent = tasks.get(task.parent);
+    (parent ? parent.kids : roots).push(task);
+  }
+  return { tasks, roots };
+}
+
+// A parent's progress is the share of its live leaves that are done.
+function leaves(task) {
+  if (!task.kids.length) return task.status === "dropped" ? [] : [task];
+  return task.kids.flatMap(leaves);
+}
+
+function share(task) {
+  if (task.kids.length) {
+    const all = leaves(task);
+    return all.length ? { done: all.filter((leaf) => leaf.status === "done").length, all: all.length } : null;
+  }
+  return task.progress != null && task.status !== "done" ? { percent: task.progress } : null;
+}
+
+function branch(task) {
+  const tone = `var(--${task.status})`;
+  const state = el("span", "state", task.status);
+  state.style.setProperty("--tone", tone);
+  const text = el("div", "text",
+    el("div", "", el("span", "title", task.title), el("span", "id", task.id), state),
+    task.note ? el("div", "note", task.note) : null);
+  const closed = task.status === "done" || task.status === "dropped";
+  const part = closed ? null : share(task);
+  if (part) {
+    const label = part.all ? `${part.done}/${part.all}` : `${part.percent}%`;
+    text.append(el("div", "share", bar(part.all ? part.done / part.all : part.percent / 100), label));
+  }
+  const item = el("li", `${closed ? "closed" : ""} ${task.status === "dropped" ? "gone" : ""}`,
+    el("div", "node", dot(task.status), text));
+  if (task.kids.length) item.append(el("ul", "", ...task.kids.map(branch)));
+  return item;
+}
+
+function story(event, known) {
+  if (event.project) return `Tracker started for ${event.project}`;
+  const parts = [];
+  if (!known.has(event.id)) {
+    parts.push(event.parent ? `added, branching from ${event.parent}` : "added");
+    known.add(event.id);
+  } else if (event.status) {
+    parts.push(`is now ${event.status}`);
+  }
+  if (event.progress != null) parts.push(`${event.progress}%`);
+  return parts.join(", ");
+}
+
+function render(data) {
+  const { tasks, roots } = fold(data.events);
+  const all = [...tasks.values()];
+  const live = all.flatMap((task) => (task.kids.length || task.status === "dropped" ? [] : [task]));
+  const done = live.filter((task) => task.status === "done").length;
+  const last = data.events.at(-1);
+  document.title = `${data.name} tracker`;
+
+  const chips = el("div", "chips", ...Object.keys(GLYPH).map((status) => {
+    const count = all.filter((task) => task.status === status).length;
+    return count ? el("span", "", el("b", "", String(count)), ` ${status}`) : null;
+  }));
+
+  const focus = el("div", "focus", ...FOCUS.map(([status, label]) => {
+    const box = el("section", "", el("h2", "", label));
+    box.style.setProperty("--tone", `var(--${status})`);
+    const mine = all.filter((task) => task.status === status && !task.kids.some((kid) => kid.status === status));
+    if (!mine.length) box.append(el("div", "empty", "Nothing here"));
+    for (const task of mine) {
+      box.append(el("div", "item", dot(status), el("div", "text",
+        el("div", "title", task.title), task.note ? el("div", "note", task.note) : null)));
+    }
+    return box;
+  }));
+
+  const known = new Set();
+  const rows = data.events.map((event) => {
+    const task = tasks.get(event.id);
+    const line = el("div", "text",
+      task ? el("span", "title", task.title) : null, task ? " " : null, story(event, known),
+      event.note ? el("div", "note", event.note) : null);
+    return el("div", "row", el("time", "", when(event.ts)), event.status ? dot(event.status) : el("span"), line);
+  }).reverse();
+
+  document.getElementById("page").replaceChildren(
+    el("div", "top", el("h1", "", data.name),
+      el("span", "fresh", last ? `updated ${when(last.ts)}` : ""),
+      el("span", "fresh", `${done} of ${live.length} done`)),
+    el("div", "overall", bar(live.length ? done / live.length : 0)),
+    chips, focus,
+    el("section", "tree", el("h2", "", "Work tree"),
+      roots.length ? el("ul", "", ...roots.map(branch)) : el("div", "empty", "No tasks yet")),
+    el("section", "", el("h2", "", "History"), ...rows));
+}
+
+// A script tag reloads the data from disk, so the page works straight from a file with no server.
+let seen = "";
+function refresh() {
+  const tag = document.createElement("script");
+  tag.src = `events.js?t=${Date.now()}`;
+  tag.onload = () => {
+    tag.remove();
+    const data = window.TRACKER;
+    const mark = `${data.events.length}:${data.events.at(-1)?.ts}`;
+    if (mark !== seen) { seen = mark; render(data); }
+  };
+  tag.onerror = () => tag.remove();
+  document.head.append(tag);
+}
+refresh();
+setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>
