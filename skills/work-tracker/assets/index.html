@@ -26,8 +26,12 @@
   main { max-width: 1040px; margin: 0 auto; }
   h1 { font-size: 13px; font-weight: 600; margin: 0; }
   header { border: 1px solid var(--line); padding: 18px 20px; margin-bottom: 24px; }
-  .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; }
-  .top .percent { margin-left: auto; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  .top .percent { font-weight: 600; white-space: nowrap; }
+  .chips .fresh { margin-left: auto; white-space: nowrap; }
+  .fresh::before { content: "● "; color: var(--done); }
+  .fresh.stale { color: var(--waiting); }
+  .fresh.stale::before { color: var(--waiting); }
   .mute { color: var(--mute); }
   .bar { height: 1px; background: var(--line); }
   .bar i { display: block; height: 1px; background: var(--done); box-shadow: 0 0 0 0.5px var(--done); transition: width 0.4s; }
@@ -124,9 +128,11 @@ const PROVIDERS = [
   ["grok", "⊘", /grok|xai/],
 ];
 const REFRESH_MS = 3000;
+const STALE_MS = 15000;
 const FOLD_FROM = 2;
 const ui = { tab: "tree", query: "", runs: new Set(), tasks: new Set() };
 let data = null;
+let read = 0;
 
 function el(tag, name, ...kids) {
   const node = document.createElement(tag);
@@ -368,6 +374,10 @@ function render() {
     chip.dataset.mark = GLYPH[status];
     return chip;
   }));
+  const fresh = el("span", "fresh");
+  fresh.id = "fresh";
+  fresh.title = last ? `last change ${when(last.ts)}` : "";
+  chips.append(fresh);
   const asks = by("waiting");
   document.title = `${asks.length ? `(${asks.length}) ` : ""}${data.name} tracker`;
   const ask = asks.length ? el("div", "ask", el("div", "head", `${GLYPH.waiting} ${asks.length} waiting on you`),
@@ -389,9 +399,10 @@ function render() {
       `${mark(who)} ${who}`, count(tokens),
       budgets[who] ? `${((tokens / budgets[who]) * 100).toFixed(1)}% of ${count(budgets[who])}` : `${Math.round((tokens / total) * 100)}% of spend`)));
   document.getElementById("summary").replaceChildren(
-    el("div", "top", el("h1", "", data.name), el("span", "mute", last ? `updated ${when(last.ts)}` : ""),
+    el("div", "top", el("h1", "", data.name),
       el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
     ask, el("div", "overall", bar(live.length ? done / live.length : 0)), chips, kpis);
+  stamp();
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
   const view = document.getElementById("view");
@@ -423,12 +434,29 @@ document.onkeydown = (event) => {
 
 // A script tag reloads the data from disk, so the page works straight from a file with no server.
 // Every reload redraws, which also keeps running times current.
+function ago(ms) {
+  if (ms < 5000) return "just now";
+  return `${ms < 60000 ? `${Math.round(ms / 1000)}s` : span(ms)} ago`;
+}
+
+// Says how old the last change is, and warns when the file can no longer be read.
+function stamp() {
+  const node = document.getElementById("fresh");
+  const last = data?.events.at(-1);
+  if (!node || !last) return;
+  const lost = Date.now() - read > STALE_MS;
+  node.className = `fresh ${lost ? "stale" : ""}`;
+  node.textContent = `${lost ? `not reading the file, last read ${ago(Date.now() - read)}` : "live"} · updated ${ago(Date.now() - new Date(last.ts))}`;
+}
+setInterval(stamp, 1000);
+
 function refresh() {
   const tag = document.createElement("script");
   tag.src = `events.js?t=${Date.now()}`;
   tag.onload = () => {
     tag.remove();
     data = window.TRACKER;
+    read = Date.now();
     if (!window.getSelection().toString()) render();
   };
   tag.onerror = () => tag.remove();
