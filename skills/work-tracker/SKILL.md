@@ -44,7 +44,7 @@ T show                                                   # the tree as text
 
 | Flag | Use |
 |---|---|
-| `--desc "..."` | What the task entails, in one or two sentences. Set it when adding. |
+| `--desc "..."` | What the task entails: a one-line TLDR, then at most 3 short bullets on their own lines. Set it when adding. |
 | `--agent NAME` | Who is doing it (you, a subagent, a remote runner). Set it when work starts. |
 | `--model NAME` | The model doing it, such as `claude-opus` or `gpt-5`. Use `provider:model` for names the page cannot place. Set it for every delegated task. |
 | `--tokens N` | Tokens spent since your last report (`1500`, `12k`, `1.2M`). They add up. Report them when a task or subagent run ends. |
@@ -83,6 +83,8 @@ such as API calls, remote jobs or other tools.
 - When work is dropped or stopped, the note says why in one line.
 - Keep one `working` task per active line of work, and at least one `next`.
 - Notes are short facts. Never put secrets or private data in them.
+- Write for a skim, never a paragraph. A `waiting` task reads: TLDR line, one bullet per option in
+  plain words (what it does), then the decision needed. Prefer `T ask` with `--options` for choices.
 
 ## What the page shows
 
