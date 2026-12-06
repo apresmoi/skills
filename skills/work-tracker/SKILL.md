@@ -33,9 +33,9 @@ and the shared `.gitignore` stays untouched.
 ```bash
 T add data "Build the dataset" --status working
 T add data-edges "Sample edge cases" --parent data      # a branch of `data`
-T set data-edges done --note "3,790 pieces labeled"
+T set data-edges done --note "all 40 cases pass"
 T set old-idea dropped --note "no gain over baseline"
-T note data "Half of the chats processed" --progress 50
+T note data "Half of the files processed" --progress 50
 T show                                                   # the tree as text
 ```
 
