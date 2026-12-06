@@ -87,4 +87,4 @@ Time is measured for you: from the first `working` to the status that ends it.
 - History tab: every event, newest first.
 - A search box filters both tabs (press `/`).
 
-Tests: `node --test scripts/`. Needs Node 20 or newer, no packages.
+Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.
