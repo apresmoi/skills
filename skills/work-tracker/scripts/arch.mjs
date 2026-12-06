@@ -702,14 +702,27 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
     if (!changed) break;
   }
 
+  const maxNodes = effectiveLevel === "files" ? 400 : 80;
+  let clusterLevel = "packages";
+  if (effectiveLevel === "files") {
+    if (cleanScope) {
+      clusterLevel = "subsystems";
+    } else {
+      const subCount = new Set(scopedFiles.map((f) => groupKeyFor(f.path, "subsystems", scan.customLayers))).size;
+      const pkgCount = new Set(scopedFiles.map((f) => groupKeyFor(f.path, "packages", scan.customLayers))).size;
+      clusterLevel = (subCount <= 14 || pkgCount < 3) ? "subsystems" : "packages";
+    }
+  }
   const nodes = [...groups.values()]
     .map((g) => {
       const topLang = Object.entries(g.langs).sort((a, b) => b[1] - a[1])[0]?.[0] || "";
       const wts = [...g.worktrees];
+      const cluster = groupKeyFor(g.id, clusterLevel, scan.customLayers);
       return {
         id: g.id,
         label: g.label,
         desc: g.desc,
+        cluster,
         files: g.files,
         loc: g.loc,
         lang: topLang,
@@ -726,16 +739,27 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
         isFile: g.isFile,
       };
     })
-    .sort((a, b) => (a.col - b.col) || (b.loc - a.loc))
-    .slice(0, 60);
+    .sort((a, b) => ((b.inDeg + b.outDeg) - (a.inDeg + a.outDeg)) || (b.loc - a.loc))
+    .slice(0, maxNodes);
 
   const kept = new Set(nodes.map((n) => n.id));
+  const nodeCluster = new Map(nodes.map((n) => [n.id, n.cluster]));
+  const clusterStats = new Map();
+  for (const n of nodes) {
+    if (!clusterStats.has(n.cluster)) clusterStats.set(n.cluster, { id: n.cluster, nodes: 0, loc: 0 });
+    const cs = clusterStats.get(n.cluster);
+    cs.nodes += 1;
+    cs.loc += n.loc;
+  }
+  const clusters = [...clusterStats.values()].sort((a, b) => b.loc - a.loc);
   const keptEdges = edges
     .filter((e) => kept.has(e.from) && kept.has(e.to))
+    .slice(0, 1200)
     .map((e) => ({
       ...e,
       inCycle: cycleEdgeKeys.has(`${e.from}\0${e.to}`),
       violation: violationKeys.has(`${e.from}\0${e.to}`),
+      crossCluster: nodeCluster.get(e.from) !== nodeCluster.get(e.to),
     }));
 
   const overlaps = nodes.filter((n) => n.overlap).map((n) => ({ id: n.id, worktrees: n.worktrees, dirtyCount: n.dirtyCount }));
@@ -751,6 +775,7 @@ export function projectArch(scan, { level = "subsystems", scope = "" } = {}) {
     languages: scan.languages.slice(0, 8),
     worktrees: scan.worktrees.map((w) => ({ id: w.id, branch: w.branch, isMain: w.isMain, dirtyCount: w.dirtyCount })),
     activeAgents: scan.activeAgents,
+    clusters,
     nodes,
     edges: keptEdges,
     cycles,

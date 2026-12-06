@@ -1600,19 +1600,101 @@
     font-size: 11px;
     color: var(--mute);
   }
-  .arch-wrap {
-    background: var(--surface);
+  .arch-stage {
+    position: relative;
+    background: var(--bg);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 10px;
-    overflow: auto;
-    max-height: 430px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
+    overflow: hidden;
+    height: 410px;
+    user-select: none;
   }
-  .arch-wrap svg { display: block; width: 100%; height: auto; }
-  .arch-node { cursor: pointer; }
-  .arch-node:hover rect { stroke-width: 1.8; }
+  .arch-stage canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+  }
+  .arch-stage canvas.dragging { cursor: grabbing; }
+  .arch-stage canvas.pointer { cursor: pointer; }
+  .arch-hud {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    z-index: 4;
+    pointer-events: auto;
+  }
+  .arch-hud.tl { top: 8px; left: 8px; }
+  .arch-hud.tr { top: 8px; right: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .arch-hud.bl {
+    bottom: 8px;
+    left: 10px;
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    color: var(--mute);
+    pointer-events: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 2px 7px;
+    opacity: 0.9;
+  }
+  .arch-hud.br {
+    bottom: 8px;
+    right: 10px;
+    max-width: 55%;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--ink);
+    pointer-events: none;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    padding: 3px 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .arch-hud .arch-seg { background: var(--surface); border-color: var(--border-strong); opacity: 0.94; }
+  .arch-zoom-btn {
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--border-strong);
+    opacity: 0.94;
+  }
+  .arch-zoom-btn:hover { background: var(--hover); border-color: var(--mute); }
+  .arch-zoom-btn.on { background: var(--working-bg); color: var(--working-fg); border-color: var(--working); }
+  .arch-legend-clusters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    margin-top: 7px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--mute);
+  }
+  .arch-cluster-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+  }
+  .arch-cluster-key:hover { color: var(--ink); background: var(--surface); border-color: var(--border); }
+  .arch-cluster-key.on { color: var(--ink); background: var(--raised); border-color: var(--border-strong); }
+  .arch-cluster-key i {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    display: inline-block;
+    flex: none;
+  }
   .arch-inspect {
     margin-top: 10px;
     padding: 11px 12px;
@@ -1987,13 +2069,15 @@ const ui = {
   said: "", toast: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
-  archSub: "graph", archLevel: "subsystems", archScope: "", archPick: null, archDirs: new Set(), archLoading: false, archNoteTarget: null,
+  archSub: "graph", archLevel: "files", archDim: "2d", archEdges: "all", archSpin: false,
+  archScope: "", archPick: null, archClusterFilter: "", archDirs: new Set(), archLoading: false, archNoteTarget: null,
 };
 try { ui.skin = localStorage.getItem(SKIN_KEY) || "auto"; } catch {}
 let data = null;
 let state = null;
 let archData = null;
 let archKey = "";
+let archSim = null;
 let read = 0;
 let hubConfig = window.TRACKER_HUB || null;
 let hubConnected = false;
@@ -2068,6 +2152,7 @@ function applySkin() {
     select.options[0].textContent = autoLabel;
   }
   select.value = SKINS.some((each) => each.id === ui.skin) ? ui.skin : "auto";
+  if (ui.viewMode === "repo" && ui.tab === "arch" && ui.archSub === "graph") archSim?.wake();
 }
 lightQuery.addEventListener("change", applySkin);
 
@@ -2946,228 +3031,854 @@ async function fetchArch({ refresh = false } = {}) {
   render();
 }
 
+const CLUSTER_COLORS_DARK = ["#51a2ff", "#a78bfa", "#4cc38a", "#ffb900", "#f472b6", "#2dd4bf", "#fb923c", "#60a5fa", "#c084fc", "#34d399"];
+const CLUSTER_COLORS_LIGHT = ["#1d4ed8", "#6d28d9", "#15803d", "#b45309", "#be185d", "#0f766e", "#c2410c", "#2563eb", "#7e22ce", "#047857"];
+
+function clusterPalette() {
+  return document.documentElement.dataset.mode === "light" ? CLUSTER_COLORS_LIGHT : CLUSTER_COLORS_DARK;
+}
+
+function hashUnit(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 10000) / 10000;
+}
+
+function stopArchSim() {
+  if (archSim?.raf) cancelAnimationFrame(archSim.raf);
+  if (archSim) archSim.raf = 0;
+}
+
+function buildArchInspector(arch, nodes, edges) {
+  const kept = new Set(nodes.map((n) => n.id));
+  const selected = ui.archPick && kept.has(ui.archPick)
+    ? nodes.find((n) => n.id === ui.archPick)
+    : null;
+  if (!selected) return null;
+
+  const incoming = edges.filter((e) => e.to === selected.id);
+  const outgoing = edges.filter((e) => e.from === selected.id);
+  const pills = [
+    selected.cluster && selected.cluster !== selected.id ? el("span", "pill", selected.cluster) : null,
+    selected.lang ? el("span", "pill", selected.lang) : null,
+    el("span", "pill", `${count(selected.loc)} LOC`),
+    !selected.isFile ? el("span", "pill", `${selected.files} files`) : null,
+    selected.inCycle ? el("span", "pill s-dropped", "in cycle") : null,
+    selected.overlap ? el("span", "pill s-waiting", `overlap: ${selected.worktrees.join(", ")}`) : null,
+    selected.agents.length ? el("span", "pill s-done", `live: ${selected.agents.join(", ")}`) : null,
+  ].filter(Boolean);
+
+  const actions = [];
+  if (!selected.isFile) {
+    const zoomBtn = el("button", "act-btn primary", "Zoom into files");
+    zoomBtn.onclick = () => { ui.archScope = selected.id; ui.archLevel = "files"; ui.archPick = null; fetchArch(); };
+    actions.push(zoomBtn);
+  } else if (selected.cluster && !ui.archScope) {
+    const focusBtn = el("button", "act-btn primary", `Focus ${selected.cluster}`);
+    focusBtn.onclick = () => { ui.archScope = selected.cluster; ui.archPick = selected.id; fetchArch(); };
+    actions.push(focusBtn);
+  }
+  const discussBtn = el("button", "act-btn", "Discuss with agent");
+  discussBtn.onclick = () => sendAction({
+    type: "arch", mode: "discuss", target: selected.id,
+    text: `Review ${selected.isFile ? "file" : "module"} ${selected.id} (${selected.loc} LOC, ${selected.inDeg} incoming, ${selected.outDeg} outgoing${selected.inCycle ? ", in circular loop" : ""})`,
+  }, `queued discussion on ${selected.label}`);
+  const fixBtn = el("button", "act-btn", "Ask agent to clean up");
+  fixBtn.onclick = () => { ui.archNoteTarget = ui.archNoteTarget === selected.id ? null : selected.id; updateArchInspectorOnly(); };
+  const wishBtn = el("button", "act-btn", "+ Wishlist");
+  wishBtn.onclick = () => sendAction({
+    type: "arch-wish", target: selected.id, title: `Refactor ${selected.label}`,
+    text: `Clean up coupling in ${selected.id} (${selected.loc} LOC, ${selected.inDeg} in / ${selected.outDeg} out).`,
+  }, `added ${selected.label} refactor to Wishlist`);
+  actions.push(discussBtn, fixBtn, wishBtn);
+
+  let noteBox = null;
+  if (ui.archNoteTarget === selected.id) {
+    const inp = el("input", "nudge-input");
+    inp.placeholder = `What should the agent fix in ${selected.label}? (Enter to send)`;
+    const sendB = el("button", "act-btn primary", "Send");
+    const fire = () => {
+      const text = inp.value.trim() || `Clean up dependencies in ${selected.id}`;
+      ui.archNoteTarget = null;
+      sendAction({ type: "arch", mode: "fix", target: selected.id, text }, `queued refactor for ${selected.label}`);
+    };
+    sendB.onclick = fire;
+    inp.onkeydown = (ev) => {
+      ev.stopPropagation();
+      if (ev.key === "Enter") fire();
+      if (ev.key === "Escape") { ui.archNoteTarget = null; updateArchInspectorOnly(); }
+    };
+    setTimeout(() => inp.focus(), 0);
+    noteBox = el("div", "nudge-row", inp, sendB);
+  }
+
+  const linkGroup = (label, list, keyField) => {
+    if (!list.length) return null;
+    return el("div", "arch-links",
+      el("span", "mute", label),
+      ...list.slice(0, 12).map((e) => {
+        const targetId = e[keyField];
+        const short = targetId.split("/").slice(-2).join("/");
+        const chip = el("button", `arch-chip${e.inCycle ? " bad" : (e.violation ? " warn" : "")}`,
+          `${short}${e.count > 1 ? ` (${e.count})` : ""}`);
+        chip.title = targetId;
+        chip.onclick = () => {
+          ui.archPick = targetId;
+          if (archSim) { archSim.selectedId = targetId; archSim.wake(); }
+          updateArchInspectorOnly();
+        };
+        return chip;
+      }));
+  };
+
+  return el("div", "arch-inspect",
+    el("div", "arch-inspect-top",
+      el("span", "title", selected.id),
+      el("span", "node-right", ...pills)),
+    selected.desc ? el("div", "node-note", selected.desc) : null,
+    selected.dirtyCount ? el("div", "node-note", `Modified in ${selected.worktrees.join(", ")}: ${selected.dirtyFiles.join(", ")}`) : null,
+    linkGroup("Uses:", outgoing, "to"),
+    linkGroup("Used by:", incoming, "from"),
+    el("div", "act-bar", ...actions),
+    noteBox);
+}
+
+function updateArchInspectorOnly() {
+  const host = document.getElementById("arch-inspect-host");
+  if (!host || !archSim) return;
+  const card = buildArchInspector(archSim.arch, archSim.rawNodes, archSim.rawEdges);
+  host.replaceChildren(...[card].filter(Boolean));
+}
+
+function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
+  const clusterIds = [...new Set(nodes.map((n) => n.cluster || "(root)"))];
+  const anchors = new Map();
+  const cCount = Math.max(1, clusterIds.length);
+  const scaleFactor = Math.sqrt(Math.max(1, nodes.length / 80));
+  const spread2d = cCount === 1 ? 0 : Math.min(340, (115 + cCount * 18) * scaleFactor);
+  const spread3d = cCount === 1 ? 0 : Math.min(280, (110 + cCount * 13) * scaleFactor);
+
+  clusterIds.forEach((cid, i) => {
+    const colorIdx = clusterColorMap?.has(cid) ? clusterColorMap.get(cid) : i;
+    if (dim === "3d") {
+      // Fibonacci sphere distribution for balanced 3D clusters.
+      const y = cCount === 1 ? 0 : 1 - (i / Math.max(1, cCount - 1)) * 2;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = i * 2.399963229728653;
+      anchors.set(cid, { x: Math.cos(theta) * r * spread3d, y: y * spread3d, z: Math.sin(theta) * r * spread3d, idx: colorIdx });
+    } else {
+      const angle = (i / cCount) * Math.PI * 2 - Math.PI / 2;
+      anchors.set(cid, { x: Math.cos(angle) * spread2d, y: Math.sin(angle) * spread2d * 0.72, z: 0, idx: colorIdx });
+    }
+  });
+
+  const isFileMode = arch.level === "files";
+  const simNodes = nodes.map((n) => {
+    const anc = anchors.get(n.cluster || "(root)") || { x: 0, y: 0, z: 0, idx: 0 };
+    const h1 = hashUnit(n.id) * Math.PI * 2;
+    const h2 = hashUnit(`${n.id}:b`);
+    const jitter = isFileMode ? 24 + h2 * 44 : 18 + h2 * 30;
+    const r = isFileMode
+      ? Math.max(3.4, Math.min(15, 2.7 + Math.sqrt(n.loc || 1) * 0.34))
+      : Math.max(6, Math.min(22, 5 + Math.sqrt(n.loc || 1) * 0.22));
+    return {
+      data: n,
+      id: n.id,
+      cluster: n.cluster || "(root)",
+      cIdx: anc.idx,
+      r,
+      deg: (n.inDeg || 0) + (n.outDeg || 0),
+      x: anc.x + Math.cos(h1) * jitter,
+      y: anc.y + Math.sin(h1) * jitter,
+      z: dim === "3d" ? anc.z + (h2 - 0.5) * jitter * 1.4 : 0,
+      vx: 0, vy: 0, vz: 0,
+      sx: 0, sy: 0, sr: r, sDepth: 1,
+    };
+  });
+
+  const byId = new Map(simNodes.map((n) => [n.id, n]));
+  const simEdges = edges
+    .filter((e) => byId.has(e.from) && byId.has(e.to))
+    .map((e) => ({ data: e, a: byId.get(e.from), b: byId.get(e.to), w: Math.min(4.5, 1 + Math.log2(e.count || 1)) }));
+
+  const adj = new Map(simNodes.map((n) => [n.id, new Set()]));
+  for (const e of simEdges) {
+    adj.get(e.a.id).add(e.b.id);
+    adj.get(e.b.id).add(e.a.id);
+  }
+
+  let alpha = 1.0;
+  const tick = (steps = 1) => {
+    const N = simNodes.length;
+    const repulse = isFileMode ? 540 : 1250;
+    const clusterPull = 0.088;
+    const centerPull = 0.004;
+
+    for (let s = 0; s < steps; s++) {
+      // Strong cluster gravity keeps functional clusters distinct even with dense cross-links.
+      for (let i = 0; i < N; i++) {
+        const n = simNodes[i];
+        if (n.pinned) continue;
+        const anc = anchors.get(n.cluster);
+        if (anc) {
+          n.vx += (anc.x - n.x) * clusterPull * alpha;
+          n.vy += (anc.y - n.y) * clusterPull * alpha;
+          if (dim === "3d") n.vz += (anc.z - n.z) * clusterPull * alpha;
+        }
+        n.vx -= n.x * centerPull * alpha;
+        n.vy -= n.y * centerPull * alpha;
+        if (dim === "3d") n.vz -= n.z * centerPull * alpha;
+      }
+
+      // Pairwise repulsion + circle collision avoidance (wider margin across different clusters).
+      for (let i = 0; i < N; i++) {
+        const a = simNodes[i];
+        for (let j = i + 1; j < N; j++) {
+          const b = simNodes[j];
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let dz = dim === "3d" ? b.z - a.z : 0;
+          let d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < 0.01) { dx = 0.5; dy = 0.3; dz = dim === "3d" ? 0.2 : 0; d2 = 0.38; }
+          const same = a.cluster === b.cluster;
+          const minDist = a.r + b.r + (same ? 8 : 34);
+          const dist = Math.sqrt(d2);
+          let f = ((same ? repulse : repulse * 1.45) / (d2 + 90)) * alpha;
+          if (dist < minDist) f += ((minDist - dist) / dist) * (same ? 0.45 : 0.55);
+          const fx = (dx / dist) * f;
+          const fy = (dy / dist) * f;
+          const fz = dim === "3d" ? (dz / dist) * f : 0;
+          if (!a.pinned) { a.vx -= fx; a.vy -= fy; a.vz -= fz; }
+          if (!b.pinned) { b.vx += fx; b.vy += fy; b.vz += fz; }
+        }
+      }
+
+      // Degree-normalized spring attraction along dependency links prevents mega-hub hairball collapse.
+      for (let i = 0; i < simEdges.length; i++) {
+        const e = simEdges[i];
+        const a = e.a, b = e.b;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dz = dim === "3d" ? b.z - a.z : 0;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        const rest = e.data.crossCluster ? (isFileMode ? 150 : 165) : (isFileMode ? 32 : 58);
+        const degNorm = 1 / Math.sqrt(Math.max(2, Math.min(a.deg, b.deg) + 1));
+        const k = e.data.crossCluster ? 0.0055 : 0.042;
+        const pull = ((dist - rest) / dist) * k * e.w * degNorm * alpha;
+        if (!a.pinned) { a.vx += dx * pull; a.vy += dy * pull; a.vz += dz * pull; }
+        if (!b.pinned) { b.vx -= dx * pull; b.vy -= dy * pull; b.vz -= dz * pull; }
+      }
+
+      // Integrate with damping.
+      for (let i = 0; i < N; i++) {
+        const n = simNodes[i];
+        if (n.pinned) { n.vx = n.vy = n.vz = 0; continue; }
+        n.vx *= 0.82;
+        n.vy *= 0.82;
+        n.vz *= 0.82;
+        n.x += Math.max(-18, Math.min(18, n.vx));
+        n.y += Math.max(-18, Math.min(18, n.vy));
+        if (dim === "3d") n.z += Math.max(-18, Math.min(18, n.vz));
+      }
+      alpha *= 0.965;
+    }
+  };
+
+  // Pre-settle synchronously so frame 1 is already a calm clustered constellation.
+  tick(75);
+  alpha = 0.25;
+
+  const sim = {
+    arch, rawNodes: nodes, rawEdges: edges, dim,
+    nodes: simNodes, edges: simEdges, adj, clusterIds, anchors,
+    zoom: 1, panX: 0, panY: 0, rotY: 0.45, rotX: 0.28,
+    hoverId: null, selectedId: ui.archPick, dragNode: null,
+    raf: 0, canvas: null, tipEl: null,
+    get alpha() { return alpha; },
+    reheat(v = 0.35) { alpha = Math.max(alpha, v); },
+    tick,
+    fit(W, H) {
+      const safeTop = 56;
+      const safeBottom = 32;
+      const safeX = 30;
+      const availW = Math.max(120, W - safeX * 2);
+      const availH = Math.max(120, H - safeTop - safeBottom);
+      const centerOffsetY = (safeTop - safeBottom) / 2;
+      if (dim === "3d") {
+        let maxR = 1;
+        for (const n of simNodes) {
+          const d = Math.hypot(n.x, n.y, n.z) + n.r + 22;
+          if (d > maxR) maxR = d;
+        }
+        sim.zoom = Math.max(0.32, Math.min(1.65, (Math.min(availW, availH) * 0.49) / maxR));
+        sim.panX = 0;
+        sim.panY = centerOffsetY;
+        return;
+      }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const n of simNodes) {
+        const pad = n.r + 28;
+        if (n.x - pad < minX) minX = n.x - pad;
+        if (n.x + pad > maxX) maxX = n.x + pad;
+        if (n.y - pad < minY) minY = n.y - pad;
+        if (n.y + pad > maxY) maxY = n.y + pad;
+      }
+      const spanX = Math.max(60, maxX - minX);
+      const spanY = Math.max(60, maxY - minY);
+      sim.zoom = Math.max(0.32, Math.min(1.65, Math.min(availW / spanX, availH / spanY)));
+      sim.panX = -((minX + maxX) / 2) * sim.zoom;
+      sim.panY = centerOffsetY - ((minY + maxY) / 2) * sim.zoom;
+    },
+    wake() {},
+  };
+  return sim;
+}
+
 function renderArchGraph(arch) {
   const q = ui.query;
-  const nodes = arch.nodes.filter((n) => !q || `${n.id} ${n.label} ${n.lang} ${n.desc}`.toLowerCase().includes(q));
+  const cf = ui.archClusterFilter;
+  const nodes = arch.nodes.filter((n) => {
+    if (cf && n.cluster !== cf) return false;
+    if (q && !`${n.id} ${n.label} ${n.cluster} ${n.lang} ${n.desc}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
   const kept = new Set(nodes.map((n) => n.id));
   const edges = arch.edges.filter((e) => kept.has(e.from) && kept.has(e.to));
 
   if (!nodes.length) {
-    return [el("div", "empty", q ? "No modules match search." : "No source files detected yet.")];
+    stopArchSim();
+    return [el("div", "empty", q || cf ? "No nodes match this filter." : "No source files detected yet.")];
   }
 
-  // Group nodes into at most 4 topological columns so left-to-right flow stays clean at 580px and 820px.
-  const maxRawCol = Math.max(0, ...nodes.map((n) => n.col || 0));
-  const colsCount = Math.min(4, Math.max(1, maxRawCol + 1));
-  const cols = Array.from({ length: colsCount }, () => []);
-  for (const n of nodes) {
-    const c = maxRawCol > 0 ? Math.min(colsCount - 1, Math.round(((n.col || 0) / maxRawCol) * (colsCount - 1))) : 0;
-    cols[c].push(n);
-  }
-  const nonEmptyCols = cols.filter((c) => c.length > 0);
-  const colW = nonEmptyCols.length <= 2 ? 236 : (nonEmptyCols.length === 3 ? 190 : 164);
-  const colGap = 44;
-  const nodeH = 46;
-  const rowGap = 10;
-  const pad = 14;
-  const maxRows = Math.max(...nonEmptyCols.map((c) => c.length));
-  const W = Math.max(520, pad * 2 + nonEmptyCols.length * colW + Math.max(0, nonEmptyCols.length - 1) * colGap);
-  const H = Math.max(120, pad * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap);
+  const allClusters = (arch.clusters?.length
+    ? arch.clusters.map((c) => c.id)
+    : [...new Set(arch.nodes.map((n) => n.cluster || "(root)"))]);
+  const clusterColorMap = new Map(allClusters.map((cid, i) => [cid, i]));
 
-  const pos = new Map();
-  nonEmptyCols.forEach((colNodes, ci) => {
-    const x = pad + ci * (colW + colGap);
-    const colH = colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * rowGap;
-    let y = pad + Math.round((H - pad * 2 - colH) / 2);
-    for (const n of colNodes) {
-      pos.set(n.id, { node: n, x, y, w: colW, h: nodeH, col: ci });
-      y += nodeH + rowGap;
+  const simSig = `${archKey}|${ui.archDim}|${q}|${cf}|${nodes.length}`;
+  if (!archSim || archSim.sig !== simSig) {
+    stopArchSim();
+    archSim = createArchSimulation(arch, nodes, edges, ui.archDim, clusterColorMap);
+    archSim.sig = simSig;
+  }
+  const sim = archSim;
+  sim.selectedId = ui.archPick && kept.has(ui.archPick) ? ui.archPick : null;
+
+  const stage = el("div", "arch-stage");
+  const canvas = el("canvas");
+  stage.append(canvas);
+  sim.canvas = canvas;
+
+  // Top-left HUD: 2D / 3D toggle + 3D spin.
+  const dimBtn = (d, label) => {
+    const b = el("button", ui.archDim === d ? "on" : "", label);
+    b.onclick = () => { ui.archDim = d; render(); };
+    return b;
+  };
+  const spinBtn = ui.archDim === "3d" ? (() => {
+    const b = el("button", `arch-zoom-btn${ui.archSpin ? " on" : ""}`, ui.archSpin ? "Pause spin" : "Spin");
+    b.onclick = () => { ui.archSpin = !ui.archSpin; sim.wake(); render(); };
+    return b;
+  })() : null;
+  stage.append(el("div", "arch-hud tl", el("div", "arch-seg", dimBtn("2d", "2D"), dimBtn("3d", "3D")), spinBtn));
+
+  // Top-right HUD: edge density filter + zoom controls.
+  const edgeBtn = (mode, label) => {
+    const b = el("button", ui.archEdges === mode ? "on" : "", label);
+    b.onclick = () => { ui.archEdges = mode; sim.wake(); render(); };
+    return b;
+  };
+  const zoomIn = el("button", "arch-zoom-btn", "+");
+  const zoomOut = el("button", "arch-zoom-btn", "−");
+  const zoomFit = el("button", "arch-zoom-btn", "Fit");
+  zoomIn.onclick = () => { sim.zoom = Math.min(4, sim.zoom * 1.25); sim.wake(); };
+  zoomOut.onclick = () => { sim.zoom = Math.max(0.3, sim.zoom / 1.25); sim.wake(); };
+  zoomFit.onclick = () => { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410); sim.wake(); };
+  stage.append(el("div", "arch-hud tr",
+    el("div", "arch-seg",
+      edgeBtn("all", "All links"),
+      edgeBtn("heavy", "Heavy"),
+      edgeBtn("cross", "Cross"),
+      edgeBtn("loops", "Loops")),
+    zoomIn, zoomOut, zoomFit));
+
+  stage.append(el("div", "arch-hud bl",
+    `${ui.archDim === "3d" ? "Drag to orbit 3D · scroll zoom" : "Drag pan · drag orbs · scroll zoom"} · size = LOC · color = cluster`));
+  const tip = el("div", "arch-hud br");
+  tip.hidden = true;
+  sim.tipEl = tip;
+  stage.append(tip);
+
+  const draw = () => {
+    const W = canvas.clientWidth || 540;
+    const H = canvas.clientHeight || 410;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      if (!sim.fittedOnce) { sim.fit(W, H); sim.fittedOnce = true; }
     }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const style = getComputedStyle(document.documentElement);
+    const isLight = document.documentElement.dataset.mode === "light";
+    const bgCol = style.getPropertyValue("--bg").trim() || (isLight ? "#fcfcfc" : "#0a0a0a");
+    const inkCol = style.getPropertyValue("--ink").trim() || (isLight ? "#27272a" : "#f5f5f5");
+    const muteCol = style.getPropertyValue("--mute").trim() || "#818181";
+    const workCol = style.getPropertyValue("--working-fg").trim() || "#51a2ff";
+    const nextCol = style.getPropertyValue("--next").trim() || "#a78bfa";
+    const badCol = style.getPropertyValue("--dropped").trim() || "#fb414a";
+    const warnCol = style.getPropertyValue("--waiting").trim() || "#fe9a00";
+    const doneCol = style.getPropertyValue("--done").trim() || "#30a46c";
+    const palette = clusterPalette();
+
+    ctx.fillStyle = bgCol;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle spatial dot grid in background.
+    ctx.fillStyle = isLight ? "rgba(0,0,0,0.045)" : "rgba(255,255,255,0.04)";
+    const step = 26;
+    for (let gx = (W / 2 + sim.panX) % step; gx < W; gx += step) {
+      for (let gy = (H / 2 + sim.panY) % step; gy < H; gy += step) {
+        ctx.fillRect(gx, gy, 1, 1);
+      }
+    }
+
+    const cx = W / 2 + sim.panX;
+    const cy = H / 2 + sim.panY;
+    const focal = 520;
+    const cosY = Math.cos(sim.rotY), sinY = Math.sin(sim.rotY);
+    const cosX = Math.cos(sim.rotX), sinX = Math.sin(sim.rotX);
+
+    // Project all nodes into 2D screen space.
+    for (const n of sim.nodes) {
+      if (sim.dim === "3d") {
+        const x1 = n.x * cosY - n.z * sinY;
+        const z1 = n.x * sinY + n.z * cosY;
+        const y2 = n.y * cosX - z1 * sinX;
+        const z2 = n.y * sinX + z1 * cosX;
+        const persp = focal / Math.max(120, focal + z2);
+        n.sx = cx + x1 * persp * sim.zoom;
+        n.sy = cy + y2 * persp * sim.zoom;
+        n.sr = Math.max(2.2, n.r * persp * sim.zoom);
+        n.rz = z2;
+        n.sDepth = Math.max(0.25, Math.min(1.15, persp));
+      } else {
+        n.sx = cx + n.x * sim.zoom;
+        n.sy = cy + n.y * sim.zoom;
+        n.sr = Math.max(2.5, n.r * Math.min(1.8, Math.pow(sim.zoom, 0.72)));
+        n.rz = 0;
+        n.sDepth = 1;
+      }
+    }
+
+    const focusId = sim.hoverId || sim.selectedId;
+    const focusNeighbors = focusId ? sim.adj.get(focusId) : null;
+
+    // 2D cluster halos (soft enclosing bubbles showing division of concerns).
+    const clusterGroups = new Map();
+    for (const n of sim.nodes) {
+      if (!clusterGroups.has(n.cluster)) clusterGroups.set(n.cluster, []);
+      clusterGroups.get(n.cluster).push(n);
+    }
+    if (sim.dim === "2d" && clusterGroups.size > 1) {
+      for (const [cid, list] of clusterGroups) {
+        if (!list.length) continue;
+        let mx = 0, my = 0;
+        for (const n of list) { mx += n.sx; my += n.sy; }
+        mx /= list.length; my /= list.length;
+        let rad = 18;
+        for (const n of list) {
+          const d = Math.hypot(n.sx - mx, n.sy - my) + n.sr + 10;
+          if (d > rad) rad = d;
+        }
+        const col = palette[list[0].cIdx % palette.length];
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(mx, my, rad, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.globalAlpha = focusId ? 0.035 : (isLight ? 0.055 : 0.065);
+        ctx.fill();
+        ctx.globalAlpha = focusId ? 0.12 : 0.22;
+        ctx.strokeStyle = col;
+        ctx.setLineDash([3, 4]);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = focusId ? 0.45 : 0.85;
+        ctx.fillStyle = col;
+        ctx.font = `600 10px ${getComputedStyle(document.body).fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.fillText(clip(cid, 24), mx, my - rad - 5);
+        ctx.restore();
+      }
+    }
+
+    // Draw dependency links (weighted by usage count, filtered by edge mode).
+    const edgeMode = ui.archEdges;
+    for (const e of sim.edges) {
+      const a = e.a, b = e.b;
+      const isOut = focusId && a.id === focusId;
+      const isIn = focusId && b.id === focusId;
+      const isHit = isOut || isIn;
+      const isBad = e.data.inCycle;
+      const isWarn = e.data.violation;
+
+      if (!isHit) {
+        if (edgeMode === "loops" && !isBad && !isWarn) continue;
+        if (edgeMode === "cross" && !e.data.crossCluster && !isBad && !isWarn) continue;
+        if (edgeMode === "heavy" && (e.data.count || 1) < 2 && (a.data.inDeg + a.data.outDeg < 3) && !isBad && !isWarn) continue;
+      }
+
+      const depthAlpha = sim.dim === "3d" ? Math.min(a.sDepth, b.sDepth) : 1;
+      const baseLinkCol = e.data.crossCluster
+        ? palette[a.cIdx % palette.length]
+        : (isLight ? "rgba(39,39,42,0.34)" : "rgba(195,200,220,0.34)");
+      let stroke = baseLinkCol;
+      let lineW = Math.min(3.2, 0.75 + Math.log2((e.data.count || 1) + 0.5) * 0.65);
+      let alphaEdge = focusId
+        ? 0.05
+        : Math.min(0.55, (e.data.crossCluster ? 0.34 : 0.26) + Math.log2(e.data.count || 1) * 0.12);
+
+      if (isBad) { stroke = badCol; lineW = Math.max(1.5, lineW); alphaEdge = focusId && !isHit ? 0.22 : 0.88; }
+      else if (isWarn) { stroke = warnCol; lineW = Math.max(1.5, lineW); alphaEdge = focusId && !isHit ? 0.24 : 0.85; }
+      else if (isOut) { stroke = workCol; lineW = Math.max(1.7, lineW + 0.5); alphaEdge = 0.92; }
+      else if (isIn) { stroke = nextCol; lineW = Math.max(1.7, lineW + 0.5); alphaEdge = 0.92; }
+
+      const dx = b.sx - a.sx;
+      const dy = b.sy - a.sy;
+      const dist = Math.hypot(dx, dy) || 1;
+      const curve = Math.min(28, dist * 0.14);
+      const mx = (a.sx + b.sx) / 2 - (dy / dist) * curve;
+      const my = (a.sy + b.sy) / 2 + (dx / dist) * curve;
+
+      ctx.save();
+      ctx.globalAlpha = alphaEdge * depthAlpha;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineW;
+      if (isWarn) ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(a.sx, a.sy);
+      ctx.quadraticCurveTo(mx, my, b.sx, b.sy);
+      ctx.stroke();
+
+      // Directional arrowhead on focused, cycle, violation, or heavy edges.
+      if (isHit || isBad || isWarn || (e.data.count || 1) >= 3) {
+        const ang = Math.atan2(b.sy - my, b.sx - mx);
+        const tipX = b.sx - Math.cos(ang) * (b.sr + 2);
+        const tipY = b.sy - Math.sin(ang) * (b.sr + 2);
+        const arr = 5.5;
+        ctx.fillStyle = stroke;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(tipX - Math.cos(ang - 0.45) * arr, tipY - Math.sin(ang - 0.45) * arr);
+        ctx.lineTo(tipX - Math.cos(ang + 0.45) * arr, tipY - Math.sin(ang + 0.45) * arr);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Painter's algorithm sort: back-to-front in 3D, small-to-large in 2D.
+    const drawOrder = [...sim.nodes].sort((a, b) => (sim.dim === "3d" ? b.rz - a.rz : a.r - b.r));
+
+    for (const n of drawOrder) {
+      const isSel = n.id === sim.selectedId;
+      const isHov = n.id === sim.hoverId;
+      const isNeighbor = Boolean(focusNeighbors?.has(n.id));
+      const dimmed = Boolean(focusId && !isSel && !isHov && !isNeighbor);
+      const baseCol = palette[n.cIdx % palette.length];
+      const depthFade = sim.dim === "3d" ? Math.max(0.28, Math.min(1, (n.sDepth - 0.35) * 1.35)) : 1;
+      const nodeAlpha = (dimmed ? 0.16 : 0.96) * depthFade;
+
+      ctx.save();
+      ctx.globalAlpha = nodeAlpha;
+
+      // Soft outer glow for live agents, cycles, selected, or hovered orbs.
+      if (n.data.agents.length || n.data.inCycle || isSel || isHov) {
+        const glowCol = n.data.agents.length ? doneCol : (n.data.inCycle ? badCol : baseCol);
+        ctx.beginPath();
+        ctx.arc(n.sx, n.sy, n.sr + 5, 0, Math.PI * 2);
+        ctx.fillStyle = glowCol;
+        ctx.globalAlpha = nodeAlpha * 0.24;
+        ctx.fill();
+        ctx.globalAlpha = nodeAlpha;
+      }
+
+      // 3D sphere shading (radial highlight gradient) or crisp 2D circle.
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, n.sr, 0, Math.PI * 2);
+      if (sim.dim === "3d" && n.sr >= 3.2) {
+        const grad = ctx.createRadialGradient(
+          n.sx - n.sr * 0.34, n.sy - n.sr * 0.34, n.sr * 0.08,
+          n.sx, n.sy, n.sr,
+        );
+        grad.addColorStop(0, isLight ? "rgba(255,255,255,0.92)" : "rgba(255,255,255,0.85)");
+        grad.addColorStop(0.3, baseCol);
+        grad.addColorStop(1, isLight ? "rgba(15,23,42,0.42)" : "rgba(0,0,0,0.65)");
+        ctx.fillStyle = grad;
+      } else {
+        ctx.fillStyle = baseCol;
+      }
+      ctx.fill();
+
+      // Status rings: cycle (red), worktree overlap (amber), dirty worktree (blue), live agent (green), selected (ink).
+      if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents.length || isSel || isHov) {
+        ctx.beginPath();
+        ctx.arc(n.sx, n.sy, n.sr + (isSel || isHov ? 2.2 : 1.6), 0, Math.PI * 2);
+        ctx.strokeStyle = isSel || isHov ? inkCol
+          : n.data.inCycle ? badCol
+          : n.data.overlap ? warnCol
+          : n.data.agents.length ? doneCol
+          : workCol;
+        ctx.lineWidth = isSel || isHov ? 1.8 : 1.3;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Collision-checked label boxes so dense hubs never turn into unreadable text smudges.
+    const placedLabels = [];
+    const tryPlaceLabel = (x, y, w, h) => {
+      const pad = 3;
+      const box = { x1: x - w / 2 - pad, y1: y - h - 1, x2: x + w / 2 + pad, y2: y + 3 };
+      if (box.y1 < 38 || box.y2 > H - 24 || box.x1 < 6 || box.x2 > W - 6) return false;
+      for (const p of placedLabels) {
+        if (box.x1 < p.x2 && box.x2 > p.x1 && box.y1 < p.y2 && box.y2 > p.y1) return false;
+      }
+      placedLabels.push(box);
+      return true;
+    };
+
+    // Floating 3D cluster labels placed cleanly above each cluster's top sphere.
+    const bodyFont = getComputedStyle(document.body).fontFamily;
+    if (sim.dim === "3d" && clusterGroups.size > 1) {
+      const sortedClusters = [...clusterGroups.entries()].sort((a, b) => b[1].length - a[1].length);
+      for (const [cid, list] of sortedClusters) {
+        let mx = 0, minSy = Infinity, md = 0;
+        for (const n of list) {
+          mx += n.sx;
+          md += n.sDepth;
+          if (n.sy - n.sr < minSy) minSy = n.sy - n.sr;
+        }
+        mx /= list.length; md /= list.length;
+        const col = palette[list[0].cIdx % palette.length];
+        const text = clip(cid, 22);
+        ctx.save();
+        ctx.font = `600 10px ${bodyFont}`;
+        ctx.textAlign = "center";
+        const tw = ctx.measureText(text).width;
+        const ly = Math.max(50, minSy - 7);
+        if (!tryPlaceLabel(mx, ly, tw + 8, 12)) { ctx.restore(); continue; }
+        ctx.globalAlpha = (focusId ? 0.38 : 0.88) * Math.min(1, md + 0.15);
+        ctx.fillStyle = bgCol;
+        ctx.fillRect(mx - tw / 2 - 4, ly - 10, tw + 8, 13);
+        ctx.fillStyle = col;
+        ctx.fillText(text, mx, ly);
+        ctx.restore();
+      }
+    }
+
+    // Crisp priority-ordered, collision-free node labels: focused first, then top neighbors or top hubs.
+    ctx.save();
+    ctx.textAlign = "center";
+    const showAllLabels = sim.zoom > 1.65 || sim.nodes.length <= 20;
+    const labelCandidates = sim.nodes
+      .filter((n) => {
+        const isFocus = n.id === focusId;
+        const isNeigh = Boolean(focusNeighbors?.has(n.id));
+        if (focusId) return isFocus || isNeigh;
+        return showAllLabels || n.r >= 9.5 || n.data.agents.length > 0;
+      })
+      .sort((a, b) => {
+        if (a.id === focusId) return -1;
+        if (b.id === focusId) return 1;
+        return (b.deg - a.deg) || (b.r - a.r);
+      });
+
+    let drawnNeighbors = 0;
+    for (const n of labelCandidates) {
+      const isFocus = n.id === focusId;
+      if (!isFocus && focusId && drawnNeighbors >= 9) continue;
+      if (!isFocus && !focusId && !showAllLabels && placedLabels.length >= 16) continue;
+      ctx.font = `${isFocus ? "600 11px" : "500 9.6px"} ${bodyFont}`;
+      const label = clip(n.data.label, isFocus ? 32 : 18);
+      const tw = ctx.measureText(label).width;
+      const lx = n.sx;
+      const ly = n.sy + n.sr + 11;
+      if (!isFocus && !tryPlaceLabel(lx, ly, tw + 6, 11)) continue;
+      if (isFocus) placedLabels.push({ x1: lx - tw / 2 - 6, y1: ly - 11, x2: lx + tw / 2 + 6, y2: ly + 4 });
+      else if (focusId) drawnNeighbors += 1;
+
+      ctx.fillStyle = bgCol;
+      ctx.globalAlpha = isFocus ? 0.92 : 0.72;
+      ctx.fillRect(lx - tw / 2 - 4, ly - 9, tw + 8, 12);
+      ctx.globalAlpha = isFocus ? 1 : (focusId ? 0.92 : 0.8 * n.sDepth);
+      ctx.fillStyle = isFocus ? inkCol : muteCol;
+      ctx.fillText(label, lx, ly);
+    }
+    ctx.restore();
+  };
+
+  const loop = () => {
+    sim.raf = 0;
+    if (sim.canvas !== canvas || !canvas.isConnected) return;
+    if (sim.alpha > 0.015) sim.tick(1);
+    if (sim.dim === "3d" && ui.archSpin && !sim.dragging) sim.rotY += 0.0055;
+    draw();
+    if (sim.alpha > 0.015 || (sim.dim === "3d" && ui.archSpin) || sim.dragging) {
+      sim.raf = requestAnimationFrame(loop);
+    }
+  };
+  sim.wake = () => {
+    if (!sim.raf) sim.raf = requestAnimationFrame(loop);
+  };
+
+  const hitTest = (mx, my) => {
+    // Check front-most nodes first in 3D, largest/nearest in 2D.
+    const ordered = [...sim.nodes].sort((a, b) => (sim.dim === "3d" ? a.rz - b.rz : a.r - b.r));
+    let best = null;
+    let bestD = Infinity;
+    for (const n of ordered) {
+      const d = Math.hypot(mx - n.sx, my - n.sy);
+      const pad = Math.max(n.sr + 5, 9);
+      if (d <= pad && d < bestD) { best = n; bestD = d; }
+    }
+    return best;
+  };
+
+  let downPos = null;
+  let moved = false;
+  canvas.onpointerdown = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    downPos = { x: ev.clientX, y: ev.clientY, panX: sim.panX, panY: sim.panY, rotX: sim.rotX, rotY: sim.rotY };
+    moved = false;
+    sim.dragging = true;
+    canvas.setPointerCapture(ev.pointerId);
+    const hit = hitTest(mx, my);
+    if (hit && sim.dim === "2d") {
+      sim.dragNode = hit;
+      hit.pinned = true;
+      sim.reheat(0.3);
+    } else {
+      sim.dragNode = null;
+    }
+    canvas.classList.add("dragging");
+    sim.wake();
+  };
+
+  canvas.onpointermove = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    if (sim.dragging && downPos) {
+      const dx = ev.clientX - downPos.x;
+      const dy = ev.clientY - downPos.y;
+      if (Math.hypot(dx, dy) > 3) moved = true;
+      if (sim.dragNode) {
+        const W = canvas.clientWidth || 540;
+        const H = canvas.clientHeight || 410;
+        sim.dragNode.x = (mx - (W / 2 + sim.panX)) / sim.zoom;
+        sim.dragNode.y = (my - (H / 2 + sim.panY)) / sim.zoom;
+        sim.reheat(0.2);
+      } else if (sim.dim === "3d") {
+        sim.rotY = downPos.rotY + dx * 0.008;
+        sim.rotX = Math.max(-1.45, Math.min(1.45, downPos.rotX + dy * 0.008));
+      } else {
+        sim.panX = downPos.panX + dx;
+        sim.panY = downPos.panY + dy;
+      }
+      sim.wake();
+      return;
+    }
+    const hit = hitTest(mx, my);
+    const nextHover = hit ? hit.id : null;
+    canvas.classList.toggle("pointer", Boolean(hit));
+    if (nextHover !== sim.hoverId) {
+      sim.hoverId = nextHover;
+      if (hit) {
+        tip.hidden = false;
+        tip.textContent = `${hit.id} · ${count(hit.data.loc)} LOC · ${hit.data.inDeg}← ${hit.data.outDeg}→`;
+      } else {
+        tip.hidden = true;
+      }
+      sim.wake();
+    }
+  };
+
+  canvas.onpointerup = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    if (sim.dragNode) { sim.dragNode.pinned = false; sim.dragNode = null; }
+    sim.dragging = false;
+    canvas.classList.remove("dragging");
+    if (!moved) {
+      const hit = hitTest(mx, my);
+      ui.archPick = hit ? (ui.archPick === hit.id ? null : hit.id) : null;
+      sim.selectedId = ui.archPick;
+      updateArchInspectorOnly();
+      sim.wake();
+    }
+    downPos = null;
+  };
+
+  canvas.ondblclick = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const hit = hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
+    if (hit && !hit.data.isFile) {
+      ui.archScope = hit.id;
+      ui.archLevel = "files";
+      ui.archPick = null;
+      fetchArch();
+    }
+  };
+
+  canvas.onwheel = (ev) => {
+    ev.preventDefault();
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    sim.zoom = Math.max(0.3, Math.min(4.2, sim.zoom * factor));
+    sim.wake();
+  };
+
+  // Draw immediately once mounted so even static/headless snapshots show the full constellation on frame 1!
+  requestAnimationFrame(() => {
+    if (!sim.fittedOnce) { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410); sim.fittedOnce = true; }
+    draw();
+    sim.wake();
   });
 
-  const selected = ui.archPick && kept.has(ui.archPick)
-    ? nodes.find((n) => n.id === ui.archPick)
-    : (nodes.find((n) => n.inCycle || n.agents.length || n.dirtyCount) || nodes[0]);
-
-  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}` });
-  const defs = svgEl("defs");
-  const mkArrow = (id, color) => {
-    const m = svgEl("marker", { id, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 5, markerHeight: 5, orient: "auto" });
-    m.append(svgEl("path", { d: "M0,1 L7,4 L0,7 Z", fill: color }));
-    defs.append(m);
-  };
-  mkArrow("arr-muted", "var(--mute)");
-  mkArrow("arr-out", "var(--working)");
-  mkArrow("arr-in", "var(--next)");
-  mkArrow("arr-bad", "var(--dropped)");
-  mkArrow("arr-warn", "var(--waiting)");
-  svg.append(defs);
-
-  // Draw directional edges underneath nodes.
-  for (const e of edges) {
-    const a = pos.get(e.from);
-    const b = pos.get(e.to);
-    if (!a || !b) continue;
-    const isOut = selected && e.from === selected.id;
-    const isIn = selected && e.to === selected.id;
-    const dimmed = selected && !isOut && !isIn && !e.inCycle && !e.violation;
-    const stroke = e.inCycle ? "var(--dropped)"
-      : e.violation ? "var(--waiting)"
-      : isOut ? "var(--working)"
-      : isIn ? "var(--next)"
-      : "var(--mute)";
-    const marker = e.inCycle ? "url(#arr-bad)"
-      : e.violation ? "url(#arr-warn)"
-      : isOut ? "url(#arr-out)"
-      : isIn ? "url(#arr-in)"
-      : "url(#arr-muted)";
-
-    let d;
-    if (a.col === b.col) {
-      const sideX = a.x + a.w + 18;
-      d = `M${a.x + a.w},${a.y + a.h / 2} C${sideX},${a.y + a.h / 2} ${sideX},${b.y + b.h / 2} ${b.x + b.w},${b.y + b.h / 2}`;
-    } else if (a.col < b.col) {
-      const x1 = a.x + a.w, y1 = a.y + a.h / 2;
-      const x2 = b.x, y2 = b.y + b.h / 2;
-      const mx = (x1 + x2) / 2;
-      d = `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
-    } else {
-      // Back-edge (right to left) arcs cleanly above/below to expose loops immediately.
-      const x1 = a.x, y1 = a.y + a.h / 2;
-      const x2 = b.x + b.w, y2 = b.y + b.h / 2;
-      const midY = Math.min(y1, y2) - 24;
-      d = `M${x1},${y1} C${x1 - 24},${midY} ${x2 + 24},${midY} ${x2},${y2}`;
-    }
-    svg.append(svgEl("path", {
-      d,
-      fill: "none",
-      stroke,
-      "stroke-width": e.inCycle || e.violation || isOut || isIn ? 1.8 : 1.1,
-      "stroke-dasharray": e.violation ? "4 3" : "none",
-      opacity: dimmed ? 0.3 : (e.inCycle || e.violation || isOut || isIn ? 0.95 : 0.65),
-      "marker-end": marker,
-    }));
+  // Cluster legend pills (click to filter to one cluster or clear).
+  const palette = clusterPalette();
+  const countByCluster = new Map();
+  for (const n of arch.nodes) {
+    const cid = n.cluster || "(root)";
+    countByCluster.set(cid, (countByCluster.get(cid) || 0) + 1);
   }
+  const clusterLegend = (allClusters.length > 1 || cf) ? el("div", "arch-legend-clusters",
+    ...(cf ? [(() => {
+      const clr = el("button", "arch-cluster-key on", "× All clusters");
+      clr.onclick = () => { ui.archClusterFilter = ""; render(); };
+      return clr;
+    })()] : []),
+    ...allClusters.slice(0, 10).map((cid, idx) => {
+      const dotI = el("i");
+      dotI.style.background = palette[idx % palette.length];
+      const countN = countByCluster.get(cid) || 0;
+      const btn = el("button", `arch-cluster-key${cf === cid ? " on" : ""}`, dotI, `${cid} (${countN})`);
+      btn.onclick = () => { ui.archClusterFilter = ui.archClusterFilter === cid ? "" : cid; render(); };
+      return btn;
+    })) : null;
 
-  // Draw module/file nodes.
-  for (const item of pos.values()) {
-    const { node, x, y, w, h } = item;
-    const isSel = selected?.id === node.id;
-    const fill = node.inCycle ? "var(--dropped-bg)"
-      : node.overlap ? "var(--waiting-bg)"
-      : node.agents.length ? "var(--done-bg)"
-      : node.dirtyCount ? "var(--working-bg)"
-      : "var(--bg)";
-    const stroke = isSel ? "var(--ink)"
-      : node.inCycle ? "var(--dropped)"
-      : node.overlap ? "var(--waiting)"
-      : node.agents.length ? "var(--done)"
-      : node.dirtyCount ? "var(--working)"
-      : "var(--border-strong)";
+  const inspectHost = el("div");
+  inspectHost.id = "arch-inspect-host";
+  const initialCard = buildArchInspector(arch, nodes, edges);
+  if (initialCard) inspectHost.append(initialCard);
 
-    const g = svgEl("g", { class: "arch-node" });
-    g.append(svgEl("rect", { x, y, width: w, height: h, rx: 7, fill, stroke, "stroke-width": isSel ? 1.8 : 1.1 }));
-
-    const maxChars = Math.floor((w - 22) / 6.7);
-    const prefix = node.inCycle ? "↻ " : (node.overlap ? "⚡ " : (node.agents.length ? "● " : ""));
-    const titleEl = svgEl("text", { x: x + 9, y: y + 18, fill: "var(--ink)", "font-size": 11, "font-weight": 600 });
-    titleEl.textContent = clip(`${prefix}${node.label}`, maxChars);
-
-    const subBits = [];
-    if (!node.isFile) subBits.push(`${node.files}f`);
-    subBits.push(`${count(node.loc)}L`);
-    if (node.lang) subBits.push(node.lang);
-    if (node.dirtyCount) subBits.push(`${node.dirtyCount}Δ`);
-    if (node.agents.length) subBits.push(node.agents[0]);
-    const metaEl = svgEl("text", { x: x + 9, y: y + h - 9, fill: "var(--mute)", "font-size": 9.8, "font-family": "var(--font-mono)" });
-    metaEl.textContent = clip(subBits.join(" · "), maxChars + 5);
-
-    g.append(titleEl, metaEl);
-    g.onclick = () => { ui.archPick = node.id; render(); };
-    g.ondblclick = () => {
-      if (!node.isFile) { ui.archScope = node.id; ui.archPick = null; fetchArch(); }
-    };
-    svg.append(g);
-  }
-
-  const out = [el("div", "arch-wrap", svg)];
-  if (selected) {
-    const incoming = edges.filter((e) => e.to === selected.id);
-    const outgoing = edges.filter((e) => e.from === selected.id);
-    const pills = [
-      selected.lang ? el("span", "pill", selected.lang) : null,
-      el("span", "pill", `${count(selected.loc)} LOC`),
-      !selected.isFile ? el("span", "pill", `${selected.files} files`) : null,
-      selected.inCycle ? el("span", "pill s-dropped", "in cycle") : null,
-      selected.overlap ? el("span", "pill s-waiting", `overlap: ${selected.worktrees.join(", ")}`) : null,
-      selected.agents.length ? el("span", "pill s-done", `live: ${selected.agents.join(", ")}`) : null,
-    ].filter(Boolean);
-
-    const actions = [];
-    if (!selected.isFile) {
-      const zoomBtn = el("button", "act-btn primary", "Zoom into files");
-      zoomBtn.onclick = () => { ui.archScope = selected.id; ui.archPick = null; fetchArch(); };
-      actions.push(zoomBtn);
-    }
-    const discussBtn = el("button", "act-btn", "Discuss with agent");
-    discussBtn.onclick = () => sendAction({
-      type: "arch", mode: "discuss", target: selected.id,
-      text: `Review module ${selected.id} (${selected.loc} LOC, ${selected.inDeg} incoming, ${selected.outDeg} outgoing${selected.inCycle ? ", in circular loop" : ""})`,
-    }, `queued discussion on ${selected.id}`);
-    const fixBtn = el("button", "act-btn", "Ask agent to clean up");
-    fixBtn.onclick = () => { ui.archNoteTarget = ui.archNoteTarget === selected.id ? null : selected.id; render(); };
-    const wishBtn = el("button", "act-btn", "+ Wishlist");
-    wishBtn.onclick = () => sendAction({
-      type: "arch-wish", target: selected.id, title: `Refactor ${selected.label}`,
-      text: `Clean up coupling in ${selected.id} (${selected.loc} LOC, ${selected.inDeg} in / ${selected.outDeg} out).`,
-    }, `added ${selected.label} refactor to Wishlist`);
-    actions.push(discussBtn, fixBtn, wishBtn);
-
-    let noteBox = null;
-    if (ui.archNoteTarget === selected.id) {
-      const inp = el("input", "nudge-input");
-      inp.placeholder = `What should the agent fix in ${selected.label}? (Enter to send)`;
-      const sendB = el("button", "act-btn primary", "Send");
-      const fire = () => {
-        const text = inp.value.trim() || `Clean up dependencies in ${selected.id}`;
-        ui.archNoteTarget = null;
-        sendAction({ type: "arch", mode: "fix", target: selected.id, text }, `queued refactor for ${selected.id}`);
-      };
-      sendB.onclick = fire;
-      inp.onkeydown = (ev) => {
-        ev.stopPropagation();
-        if (ev.key === "Enter") fire();
-        if (ev.key === "Escape") { ui.archNoteTarget = null; render(); }
-      };
-      setTimeout(() => inp.focus(), 0);
-      noteBox = el("div", "nudge-row", inp, sendB);
-    }
-
-    const linkGroup = (label, list, keyField) => {
-      if (!list.length) return null;
-      return el("div", "arch-links",
-        el("span", "mute", label),
-        ...list.slice(0, 10).map((e) => {
-          const targetId = e[keyField];
-          const chip = el("button", `arch-chip${e.inCycle ? " bad" : (e.violation ? " warn" : "")}`,
-            `${targetId} (${e.count})`);
-          chip.onclick = () => { ui.archPick = targetId; render(); };
-          return chip;
-        }));
-    };
-
-    out.push(el("div", "arch-inspect",
-      el("div", "arch-inspect-top",
-        el("span", "title", selected.id),
-        el("span", "node-right", ...pills)),
-      selected.desc ? el("div", "node-note", selected.desc) : null,
-      selected.dirtyCount ? el("div", "node-note", `Modified in ${selected.worktrees.join(", ")}: ${selected.dirtyFiles.join(", ")}`) : null,
-      linkGroup("Imports:", outgoing, "to"),
-      linkGroup("Used by:", incoming, "from"),
-      el("div", "act-bar", ...actions),
-      noteBox));
-  }
-  return out;
+  return [stage, clusterLegend, inspectHost].filter(Boolean);
 }
 
 function renderArchTree(arch) {
@@ -3334,17 +4045,17 @@ function renderArch() {
 
   const levelBtn = (id, label) => {
     const b = el("button", !ui.archScope && ui.archLevel === id ? "on" : "", label);
-    b.onclick = () => { ui.archLevel = id; ui.archScope = ""; ui.archPick = null; fetchArch(); };
+    b.onclick = () => { ui.archLevel = id; ui.archScope = ""; ui.archClusterFilter = ""; ui.archPick = null; fetchArch(); };
     return b;
   };
   const subBtn = (id, label) => {
     const b = el("button", ui.archSub === id ? "on" : "", label);
-    b.onclick = () => { ui.archSub = id; render(); };
+    b.onclick = () => { if (id !== "graph") stopArchSim(); ui.archSub = id; render(); };
     return b;
   };
   const refreshBtn = el("button", "act-btn", ui.archLoading ? "..." : "↻");
   refreshBtn.title = "Rescan repository architecture now";
-  refreshBtn.onclick = () => fetchArch({ refresh: true });
+  refreshBtn.onclick = () => { archSim = null; fetchArch({ refresh: true }); };
 
   const controls = el("div", "arch-controls",
     el("div", "arch-seg",
@@ -3352,9 +4063,9 @@ function renderArch() {
       subBtn("tree", "Code tree"),
       subBtn("issues", `Issues${totalIssues ? ` (${totalIssues})` : ""}`)),
     ui.archSub === "graph" ? el("div", "arch-seg",
-      levelBtn("packages", "Packages"),
-      levelBtn("subsystems", "Subsystems"),
-      levelBtn("files", "Files")) : null,
+      levelBtn("files", "Files"),
+      levelBtn("subsystems", "Modules"),
+      levelBtn("packages", "Packages")) : null,
     refreshBtn);
 
   const crumb = ui.archScope && ui.archSub === "graph" ? el("div", "arch-crumb",
@@ -3830,6 +4541,7 @@ function render() {
   const view = document.getElementById("view");
 
   if (ui.viewMode === "overview") {
+    stopArchSim();
     aboutEl.hidden = true;
     summaryEl.hidden = true;
     tabsEl.hidden = true;
@@ -3980,6 +4692,7 @@ function render() {
   stamp();
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
+  if (ui.tab !== "arch") stopArchSim();
 
   if (ui.tab === "tree") {
     const items = list(roots, "", tasks);
@@ -4316,7 +5029,10 @@ async function selectRepo(slug, { push = true } = {}) {
   activeSlug = slug;
   archData = null;
   archKey = "";
+  stopArchSim();
+  archSim = null;
   ui.archScope = "";
+  ui.archClusterFilter = "";
   ui.archPick = null;
   ui.archDirs.clear();
   ui.olderEvents = [];

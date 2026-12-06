@@ -637,6 +637,17 @@ test("polyglot architecture scanner detects JS/Python/Rust imports, cycles, boun
   assert.ok(sub.violations.some((v) => v.rule === "core-isolation" && v.from === "src/core" && v.to === "src/ui"));
   assert.ok(sub.tree.length >= 3, "expected hierarchical code tree");
 
+  // Files projection exposes clusters, node.cluster, and edge.crossCluster for the force-directed constellation.
+  const filesProj = projectArch(scan, { level: "files" });
+  assert.equal(filesProj.nodes.length, 7);
+  assert.ok(filesProj.clusters.length >= 3, "expected >=3 clusters in files projection");
+  const engineFile = filesProj.nodes.find((n) => n.id === "src/core/engine.ts");
+  assert.equal(engineFile?.cluster, "src/core");
+  const crossEdge = filesProj.edges.find((e) => e.from === "src/core/engine.ts" && e.to === "src/ui/panel.ts");
+  const intraEdge = filesProj.edges.find((e) => e.from === "src/core/engine.ts" && e.to === "src/core/helper.ts");
+  assert.equal(crossEdge?.crossCluster, true);
+  assert.equal(intraEdge?.crossCluster, false);
+
   // dependency-cruiser JSON adapter
   const converted = fromDepcruise({
     modules: [
