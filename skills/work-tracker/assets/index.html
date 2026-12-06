@@ -8,13 +8,13 @@
   :root {
     --bg: #fbfaf7; --ink: #22211f; --mute: #8a867d; --line: #d9d5cb; --soft: #f1efe9;
     --planned: #a8a39a; --next: #7a4fd1; --working: #1f6feb; --paused: #9a6700;
-    --waiting: #bc4c00; --stopped: #57606a; --dropped: #c4333d; --done: #2a7d45;
+    --waiting: #bc4c00; --ask: #8f3600; --stopped: #57606a; --dropped: #c4333d; --done: #2a7d45;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0f0f0e; --ink: #d6d3cb; --mute: #77736b; --line: #2b2a27; --soft: #181816;
       --planned: #5c5952; --next: #b08cf0; --working: #6aa9f5; --paused: #c9982e;
-      --waiting: #e08a4a; --stopped: #868d96; --dropped: #e5756d; --done: #57b26b;
+      --waiting: #f29a57; --ask: #ffc79c; --stopped: #868d96; --dropped: #e5756d; --done: #57b26b;
     }
   }
   * { box-sizing: border-box; }
@@ -82,6 +82,9 @@
   .share .bar { flex: 1; }
   .closed > .node .title { color: var(--mute); }
   .gone > .node .title { text-decoration: line-through; text-decoration-thickness: 1px; }
+  .asking > .node .title { color: var(--ask); }
+  .asking > .node .note { color: var(--ink); }
+  .asking > .node .state { font-weight: 600; }
   .fold { display: block; color: var(--mute); }
   .detail {
     margin: 4px 0 10px 2ch; padding: 10px 14px; border-left: 1px solid var(--line); background: var(--soft);
@@ -300,7 +303,7 @@ function branch(task) {
   facts.forEach((fact, index) => meta.append(index ? " · " : "", fact));
   const node = el("div", "node", dot(task.status), text, meter, meta);
   node.onclick = () => toggle(ui.tasks, task.id);
-  const item = el("li", `${closed ? "closed" : ""} ${task.status === "dropped" ? "gone" : ""}`, node);
+  const item = el("li", `${closed ? "closed" : ""} ${task.status === "dropped" ? "gone" : ""} ${task.status === "waiting" ? "asking" : ""}`, node);
   item.dataset.id = task.id;
   if (ui.tasks.has(task.id)) item.append(detail(task));
   const kids = list(task.kids, task.id);
