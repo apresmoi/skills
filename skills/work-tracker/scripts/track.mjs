@@ -430,60 +430,157 @@ export async function watch(tracker, optionsOrPort = {}, extra = {}) {
   return waitForQueue(tracker, { ...opts, kinds: null });
 }
 
-function hookSettingsPath(env = process.env) {
-  return env.WORK_TRACKER_CLAUDE_SETTINGS
-    ? path.resolve(env.WORK_TRACKER_CLAUDE_SETTINGS)
-    : path.join(os.homedir(), ".claude", "settings.json");
+const HOOK_AGENTS = ["claude", "codex", "grok", "agy"];
+
+function hookPaths(env = process.env) {
+  const home = env.HOME || os.homedir();
+  return {
+    claude: env.WORK_TRACKER_CLAUDE_SETTINGS
+      ? path.resolve(env.WORK_TRACKER_CLAUDE_SETTINGS)
+      : path.join(home, ".claude", "settings.json"),
+    codex: env.WORK_TRACKER_CODEX_HOOKS
+      ? path.resolve(env.WORK_TRACKER_CODEX_HOOKS)
+      : path.join(home, ".codex", "hooks.json"),
+    grok: env.WORK_TRACKER_GROK_HOOKS
+      ? path.resolve(env.WORK_TRACKER_GROK_HOOKS)
+      : path.join(home, ".grok", "hooks", "work-tracker.json"),
+    agy: env.WORK_TRACKER_AGY_HOOKS
+      ? path.resolve(env.WORK_TRACKER_AGY_HOOKS)
+      : path.join(home, ".gemini", "config", "hooks.json"),
+  };
 }
 
-function hookCommand() {
-  const stable = path.join(os.homedir(), ".claude", "skills", "work-tracker", "scripts", "hook.mjs");
-  const script = fs.existsSync(stable) ? stable : HOOK_SCRIPT;
+function hookScriptPath(env = process.env) {
+  const home = env.HOME || os.homedir();
+  const candidates = [
+    path.join(home, ".agents", "skills", "work-tracker", "scripts", "hook.mjs"),
+    path.join(home, ".claude", "skills", "work-tracker", "scripts", "hook.mjs"),
+    HOOK_SCRIPT,
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || HOOK_SCRIPT;
+}
+
+function hookCommandFor(agent, env = process.env) {
+  const script = hookScriptPath(env);
+  if (agent === "codex" || agent === "agy") return `node ${script} --agent ${agent}`;
+  // Claude and Grok share the identical command string so Grok deduplicates if both files are loaded.
   return `node ${script}`;
 }
 
-function isTrackerHook(entry) {
+function isTrackerHookGroup(entry) {
   const list = Array.isArray(entry?.hooks) ? entry.hooks : [];
   return list.some((h) => typeof h?.command === "string" && h.command.includes("work-tracker/scripts/hook.mjs"));
 }
 
-export function hooksStatus(env = process.env) {
-  const file = hookSettingsPath(env);
-  const settings = readJsonSafe(file, {});
-  const events = ["UserPromptSubmit", "PostToolUse"];
-  const active = events.filter((ev) => Array.isArray(settings?.hooks?.[ev]) && settings.hooks[ev].some(isTrackerHook));
-  return { file, installed: active.length === events.length, events: active, command: hookCommand() };
+function resolveHookAgents(target) {
+  if (!target || target === "all") return [...HOOK_AGENTS];
+  const list = String(target).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  for (const a of list) if (!HOOK_AGENTS.includes(a)) refuse(`unknown hook target: ${a} (use ${HOOK_AGENTS.join(", ")}, or all)`);
+  return [...new Set(list)];
 }
 
-export function installHooks(env = process.env) {
-  const file = hookSettingsPath(env);
-  const settings = readJsonSafe(file, {}) || {};
-  if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
-  const cmd = hookCommand();
-  const entry = { hooks: [{ type: "command", command: cmd }] };
-  for (const ev of ["UserPromptSubmit", "PostToolUse"]) {
-    const list = Array.isArray(settings.hooks[ev]) ? settings.hooks[ev].filter((e) => !isTrackerHook(e)) : [];
-    list.push(entry);
-    settings.hooks[ev] = list;
+function singleHookStatus(agent, env = process.env) {
+  const file = hookPaths(env)[agent];
+  const command = hookCommandFor(agent, env);
+  if (agent === "agy") {
+    const cfg = readJsonSafe(file, {});
+    const block = cfg?.["work-tracker"];
+    const events = ["SessionStart", "PreInvocation", "PostToolUse"];
+    const active = events.filter((ev) => Array.isArray(block?.[ev]) && block[ev].length > 0);
+    return { agent, file, installed: active.length === events.length, events: active, command };
   }
-  atomicWriteJson(file, settings);
-  return hooksStatus(env);
+  const cfg = readJsonSafe(file, {});
+  const events = agent === "grok" ? ["PostToolUse", "UserPromptSubmit"] : ["UserPromptSubmit", "PostToolUse"];
+  const active = events.filter((ev) => Array.isArray(cfg?.hooks?.[ev]) && cfg.hooks[ev].some(isTrackerHookGroup));
+  return { agent, file, installed: active.length === events.length, events: active, command };
 }
 
-export function uninstallHooks(env = process.env) {
-  const file = hookSettingsPath(env);
-  if (!fs.existsSync(file)) return hooksStatus(env);
-  const settings = readJsonSafe(file, {}) || {};
-  if (settings.hooks && typeof settings.hooks === "object") {
-    for (const ev of Object.keys(settings.hooks)) {
-      if (!Array.isArray(settings.hooks[ev])) continue;
-      settings.hooks[ev] = settings.hooks[ev].filter((e) => !isTrackerHook(e));
-      if (!settings.hooks[ev].length) delete settings.hooks[ev];
+export function hooksStatus(env = process.env, target = "all") {
+  const targets = resolveHookAgents(target);
+  const agents = Object.fromEntries(targets.map((a) => [a, singleHookStatus(a, env)]));
+  const claude = agents.claude || singleHookStatus("claude", env);
+  return {
+    file: claude.file,
+    installed: targets.every((a) => agents[a].installed),
+    events: claude.events,
+    command: claude.command,
+    agents,
+  };
+}
+
+export function installHooks(env = process.env, target = "all") {
+  const targets = resolveHookAgents(target);
+  const paths = hookPaths(env);
+  for (const agent of targets) {
+    const file = paths[agent];
+    const cmd = hookCommandFor(agent, env);
+    if (agent === "agy") {
+      const cfg = readJsonSafe(file, {}) || {};
+      cfg["work-tracker"] = {
+        SessionStart: [{ type: "command", command: cmd, timeout: 5 }],
+        PreInvocation: [{ type: "command", command: cmd, timeout: 5 }],
+        PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }],
+      };
+      atomicWriteJson(file, cfg);
+      continue;
     }
-    if (!Object.keys(settings.hooks).length) delete settings.hooks;
-    atomicWriteJson(file, settings);
+    if (agent === "grok") {
+      atomicWriteJson(file, {
+        hooks: {
+          UserPromptSubmit: [{ hooks: [{ type: "command", command: cmd, timeout: 5 }] }],
+          PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }],
+        },
+      });
+      continue;
+    }
+    const cfg = readJsonSafe(file, {}) || {};
+    if (!cfg.hooks || typeof cfg.hooks !== "object") cfg.hooks = {};
+    const promptEntry = { hooks: [{ type: "command", command: cmd, ...(agent === "codex" ? { timeout: 5 } : {}) }] };
+    const toolEntry = {
+      ...(agent === "codex" ? { matcher: "*" } : {}),
+      hooks: [{ type: "command", command: cmd, ...(agent === "codex" ? { timeout: 5 } : {}) }],
+    };
+    const nextPrompt = (Array.isArray(cfg.hooks.UserPromptSubmit) ? cfg.hooks.UserPromptSubmit : []).filter((e) => !isTrackerHookGroup(e));
+    nextPrompt.push(promptEntry);
+    cfg.hooks.UserPromptSubmit = nextPrompt;
+    const nextTool = (Array.isArray(cfg.hooks.PostToolUse) ? cfg.hooks.PostToolUse : []).filter((e) => !isTrackerHookGroup(e));
+    nextTool.push(toolEntry);
+    cfg.hooks.PostToolUse = nextTool;
+    atomicWriteJson(file, cfg);
   }
-  return hooksStatus(env);
+  return hooksStatus(env, target);
+}
+
+export function uninstallHooks(env = process.env, target = "all") {
+  const targets = resolveHookAgents(target);
+  const paths = hookPaths(env);
+  for (const agent of targets) {
+    const file = paths[agent];
+    if (!fs.existsSync(file)) continue;
+    if (agent === "grok") {
+      fs.rmSync(file, { force: true });
+      continue;
+    }
+    if (agent === "agy") {
+      const cfg = readJsonSafe(file, {}) || {};
+      if ("work-tracker" in cfg) {
+        delete cfg["work-tracker"];
+        atomicWriteJson(file, cfg);
+      }
+      continue;
+    }
+    const cfg = readJsonSafe(file, {}) || {};
+    if (cfg.hooks && typeof cfg.hooks === "object") {
+      for (const ev of Object.keys(cfg.hooks)) {
+        if (!Array.isArray(cfg.hooks[ev])) continue;
+        cfg.hooks[ev] = cfg.hooks[ev].filter((e) => !isTrackerHookGroup(e));
+        if (!cfg.hooks[ev].length) delete cfg.hooks[ev];
+      }
+      if (!Object.keys(cfg.hooks).length) delete cfg.hooks;
+      atomicWriteJson(file, cfg);
+    }
+  }
+  return hooksStatus(env, target);
 }
 
 export function budget(tracker, provider, count, env = process.env) {
@@ -539,7 +636,7 @@ const USAGE = `usage:
   track.mjs inbox [--thread ID] [--all]        wait for the owner's answers, print them, exit
   track.mjs watch [--thread ID] [--all]        wait for answers or steering clicks, print, exit
   track.mjs serve [--stop]                     start (or stop) the shared local hub and print URLs
-  track.mjs hooks [status|install|uninstall]   inspect or install the global Claude Code hook
+  track.mjs hooks [status|install|uninstall] [--agent claude|codex|grok|agy|all]
   track.mjs budget PROVIDER TOKENS             token budget, for the percent used
   track.mjs usage                              recount agent session tokens
   track.mjs show                               print the task tree and wishlist
@@ -571,20 +668,22 @@ async function main() {
 
   if (command === "hooks") {
     const sub = rest[0] || "status";
+    const target = values.agent || "all";
+    const printSummary = (st) => {
+      for (const info of Object.values(st.agents)) {
+        console.log(`${info.agent.padEnd(7)} ${info.installed ? "installed    " : "not installed"} ${info.file}`);
+      }
+    };
     if (sub === "install") {
-      const st = installHooks();
-      console.log(`installed global hook in ${st.file} (${st.events.join(", ")})`);
+      printSummary(installHooks(process.env, target));
       return;
     }
     if (sub === "uninstall") {
-      const st = uninstallHooks();
-      console.log(`removed work-tracker hook from ${st.file}`);
+      printSummary(uninstallHooks(process.env, target));
       return;
     }
     if (sub === "status") {
-      const st = hooksStatus();
-      console.log(`${st.installed ? "installed" : "not installed"} (${st.file})`);
-      if (st.installed) console.log(`events: ${st.events.join(", ")}\ncommand: ${st.command}`);
+      printSummary(hooksStatus(process.env, target));
       return;
     }
     refuse(USAGE);

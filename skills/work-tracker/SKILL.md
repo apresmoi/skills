@@ -92,7 +92,8 @@ T ask name "What should we call it?"                                # no options
 T drain                                                             # claims and prints any queued clicks exact-once
 T inbox                                                             # waits for answers from the page, prints them, exits
 T watch                                                             # waits for answers or steering clicks, prints, exits
-T hooks status                                                      # check optional global Claude Code lifecycle hook
+T hooks status                                                      # check global hooks (Claude, Codex, Grok, AGY)
+T hooks install [--agent claude|codex|grok|agy|all]                 # install global lifecycle hooks
 ```
 
 Clicks on the page (answers, Pause, Resume, Snooze +1d, Wake now, Promote, Prune, Steer) always succeed while the local hub is up, even if all agents are idle: the hub appends a durable queued event with an `actionId` to `.tracker/events.jsonl` and marks the item `queued for agent`.
@@ -114,7 +115,7 @@ Time is measured for you: from the first `working` to the status that ends it.
 
 ## Agent tokens are counted for you
 
-The local hub scans coding agent session logs (Claude Code and Codex) on demand using a shared incremental cache (`~/.local/state/work-tracker/usage-cache.json`). Only counts are read; prompts and replies never leave the session logs. `T usage` recounts on demand. Use `--tokens` only for work those logs cannot see, such as API calls, remote jobs or other tools.
+The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Antigravity) on demand using a shared incremental cache (`~/.local/state/work-tracker/usage-cache.json`). Only counts are read; prompts and replies never leave the session logs. `T usage` recounts on demand. Use `--tokens` only for work those logs cannot see, such as API calls, remote jobs or other tools.
 
 ## Rules
 

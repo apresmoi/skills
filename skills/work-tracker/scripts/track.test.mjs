@@ -109,19 +109,24 @@ test("bad ids are refused and leave no rows", () => {
   assert.equal(read(tracker).length, 2);
 });
 
-test("agent sessions are summed once per reply using global cache without writing usage.js", () => {
+test("agent sessions are summed across Claude, Codex, Grok, and Antigravity using global cache without writing usage.js", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "home-"));
   try {
     const real = fs.realpathSync(root);
+    const nowIso = new Date().toISOString();
+
+    // 1. Claude Code
     const project = path.join(home, ".claude", "projects", real.replace(/[^a-zA-Z0-9]/g, "-"));
     fs.mkdirSync(project, { recursive: true });
     const reply = (id, side, output) => JSON.stringify({
       isSidechain: side,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       message: { id, model: "claude-x", usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: output } },
     });
     fs.writeFileSync(path.join(project, "s1.jsonl"), [reply("m1", false, 1), reply("m1", false, 7), reply("m2", true, 3)].join("\n"));
-    const codex = path.join(home, ".codex", "sessions", ...new Date().toISOString().slice(0, 10).split("-"));
+
+    // 2. Codex
+    const codex = path.join(home, ".codex", "sessions", ...nowIso.slice(0, 10).split("-"));
     fs.mkdirSync(codex, { recursive: true });
     fs.writeFileSync(path.join(codex, "r1.jsonl"), [
       JSON.stringify({ type: "session_meta", payload: { cwd: real } }),
@@ -137,13 +142,54 @@ test("agent sessions are summed once per reply using global cache without writin
       }),
     ].join("\n"));
     fs.writeFileSync(path.join(codex, "other.jsonl"), JSON.stringify({ type: "session_meta", payload: { cwd: "/elsewhere" } }));
+
+    // 3. Grok
+    const grokSess = path.join(home, ".grok", "sessions", encodeURIComponent(real), "gs-1");
+    fs.mkdirSync(grokSess, { recursive: true });
+    fs.writeFileSync(path.join(grokSess, "usage.json"), JSON.stringify({
+      sessionId: "gs-1",
+      updatedAt: nowIso,
+      session: {
+        turnCount: 2,
+        modelUsage: {
+          "grok-4.7-build": { inputTokens: 200, cachedReadTokens: 120, cacheCreationTokens: 10, outputTokens: 35, turnCount: 2 },
+        },
+      },
+    }));
+
+    // 4. Antigravity (AGY): SQLite summaries DB + main and subagent transcripts
+    const agyDir = path.join(home, ".gemini", "antigravity");
+    const mainTranscript = path.join(agyDir, "brain", "conv-main", ".system_generated", "logs", "transcript.jsonl");
+    const subTranscript = path.join(agyDir, "brain", "conv-sub", ".system_generated", "logs", "transcript.jsonl");
+    fs.mkdirSync(path.dirname(mainTranscript), { recursive: true });
+    fs.mkdirSync(path.dirname(subTranscript), { recursive: true });
+    fs.writeFileSync(mainTranscript, [
+      JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon", input_tokens: 300, cache_read_tokens: 500, output_tokens: 45, created_at: nowIso }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon", input_tokens: 100, cache_read_tokens: 200, output_tokens: 15, created_at: nowIso }),
+    ].join("\n"));
+    fs.writeFileSync(subTranscript, JSON.stringify({
+      type: "PLANNER_RESPONSE", model: "gemini-4-neon", input_tokens: 80, cache_read_tokens: 50, output_tokens: 20, created_at: nowIso,
+    }));
+    const dbPath = path.join(agyDir, "conversation_summaries.db");
+    const uriJson = JSON.stringify([`file://${real}`]).replaceAll("'", "''");
+    const tsSql = nowIso.replace("T", " ").replace("Z", "+00:00");
+    execFileSync("sqlite3", [dbPath, [
+      "CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT, parent_conversation_id TEXT, last_modified_time TEXT);",
+      `INSERT INTO conversation_summaries VALUES ('conv-main', '${uriJson}', '', '${tsSql}');`,
+      `INSERT INTO conversation_summaries VALUES ('conv-sub', '${uriJson}', 'conv-main', '${tsSql}');`,
+      `INSERT INTO conversation_summaries VALUES ('conv-other', '["file:///elsewhere"]', '', '${tsSql}');`,
+    ].join("\n")]);
+
     const realTracker = path.join(real, ".tracker");
     const found = usage(realTracker, read(realTracker), home, env);
     const pick = (tool, kind) => found.rows.find((row) => row.tool === tool && row.kind === kind);
     assert.deepEqual([pick("claude code", "main").input, pick("claude code", "main").cached, pick("claude code", "main").output], [15, 100, 7]);
     assert.equal(pick("claude code", "subagent").output, 3);
     assert.deepEqual([pick("codex", "main").input, pick("codex", "main").cached, pick("codex", "main").model], [10, 40, "gpt-x"]);
-    assert.equal(found.rows.length, 3);
+    assert.deepEqual([pick("grok", "main").input, pick("grok", "main").cached, pick("grok", "main").output, pick("grok", "main").model], [90, 120, 35, "grok-4.7-build"]);
+    assert.deepEqual([pick("antigravity", "main").input, pick("antigravity", "main").cached, pick("antigravity", "main").output], [400, 700, 60]);
+    assert.deepEqual([pick("antigravity", "subagent").input, pick("antigravity", "subagent").cached, pick("antigravity", "subagent").output], [80, 50, 20]);
+    assert.equal(found.rows.length, 6);
     assert.equal(found.limits[0].used, 26);
     assert.equal(fs.existsSync(path.join(realTracker, "usage.js")), false);
     assert.equal(fs.existsSync(path.join(stateRoot, "usage-cache.json")), true);
@@ -467,57 +513,87 @@ test("hub shuts itself down cleanly when idle with zero open tabs", async () => 
   assert.equal(fs.existsSync(serverFile(idleEnv)), false);
 });
 
-test("global hook no-ops outside tracked repos, drains exact-once inside, and hooks install preserves existing settings", () => {
-  const settingsFile = path.join(stateRoot, "claude-settings.json");
-  fs.writeFileSync(settingsFile, JSON.stringify({ theme: "dark", hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }));
-  const hEnv = { ...env, WORK_TRACKER_CLAUDE_SETTINGS: settingsFile };
+test("global hooks install cleanly across Claude, Codex, Grok, and AGY and respect each delivery contract", () => {
+  const claudeFile = path.join(stateRoot, "claude-settings.json");
+  const codexFile = path.join(stateRoot, "codex-hooks.json");
+  const grokFile = path.join(stateRoot, "grok-work-tracker.json");
+  const agyFile = path.join(stateRoot, "agy-hooks.json");
+
+  fs.writeFileSync(claudeFile, JSON.stringify({ theme: "dark", hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }));
+  fs.writeFileSync(codexFile, JSON.stringify({ hooks: { PostToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo c" }] }] } }));
+  fs.writeFileSync(agyFile, JSON.stringify({ "existing-lint": { PreInvocation: [{ type: "command", command: "echo a" }] } }));
+
+  const hEnv = {
+    ...env,
+    WORK_TRACKER_CLAUDE_SETTINGS: claudeFile,
+    WORK_TRACKER_CODEX_HOOKS: codexFile,
+    WORK_TRACKER_GROK_HOOKS: grokFile,
+    WORK_TRACKER_AGY_HOOKS: agyFile,
+  };
 
   assert.equal(hooksStatus(hEnv).installed, false);
-  assert.equal(installHooks(hEnv).installed, true);
+  const st = installHooks(hEnv);
+  assert.equal(st.installed, true);
+  assert.deepEqual(Object.keys(st.agents), ["claude", "codex", "grok", "agy"]);
   // Idempotent reinstall should not duplicate.
   installHooks(hEnv);
-  const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-  assert.equal(installed.theme, "dark");
-  assert.equal(installed.hooks.UserPromptSubmit.length, 2);
-  assert.equal(installed.hooks.PostToolUse.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(claudeFile, "utf8")).hooks.UserPromptSubmit.length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(codexFile, "utf8")).hooks.PostToolUse.length, 2);
+  assert.ok(JSON.parse(fs.readFileSync(grokFile, "utf8")).hooks.PostToolUse.length === 1);
+  const agyJson = JSON.parse(fs.readFileSync(agyFile, "utf8"));
+  assert.ok(agyJson["existing-lint"] && agyJson["work-tracker"].PreInvocation.length === 1);
 
   assert.equal(uninstallHooks(hEnv).installed, false);
-  const afterRemove = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-  assert.equal(afterRemove.hooks.UserPromptSubmit.length, 1);
-  assert.equal(afterRemove.hooks.PostToolUse, undefined);
+  assert.equal(JSON.parse(fs.readFileSync(claudeFile, "utf8")).hooks.UserPromptSubmit.length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(codexFile, "utf8")).hooks.PostToolUse.length, 1);
+  assert.equal(fs.existsSync(grokFile), false);
+  assert.equal(JSON.parse(fs.readFileSync(agyFile, "utf8"))["work-tracker"], undefined);
+  assert.ok(JSON.parse(fs.readFileSync(agyFile, "utf8"))["existing-lint"]);
 
-  // Untracked dir -> silent exit 0.
+  const runHook = (args, cwd, input, extraEnv = {}) => execFileSync(process.execPath, [HOOK_BIN, ...args], {
+    cwd,
+    env: { ...env, ...extraEnv },
+    input: JSON.stringify(input),
+    encoding: "utf8",
+  });
+
+  // Untracked dir: Claude/Codex/Grok stay empty; AGY emits valid empty JSON {}.
   const untracked = fs.mkdtempSync(path.join(os.tmpdir(), "untracked-"));
   try {
-    const outNone = execFileSync(process.execPath, [HOOK_BIN], {
-      cwd: untracked,
-      env,
-      input: JSON.stringify({ cwd: untracked, session_id: "s1" }),
-      encoding: "utf8",
-    });
-    assert.equal(outNone, "");
+    assert.equal(runHook([], untracked, { cwd: untracked, session_id: "s1" }), "");
+    assert.deepEqual(JSON.parse(runHook(["--agent", "agy"], untracked, { cwd: untracked, conversationId: "c1", hookEventName: "PreInvocation" })), {});
   } finally {
     fs.rmSync(untracked, { recursive: true, force: true });
   }
 
-  // Tracked dir with queued action -> hook outputs it and acks exact-once.
-  add(tracker, "h1", "Hooked task", { status: "working", thread: "s1" }, env);
+  // Claude: plain text exact-once.
+  add(tracker, "h1", "Claude task", { status: "working", thread: "s-claude" }, env);
   applyAction(tracker, { type: "pause", id: "h1" }, env);
-  const outFirst = execFileSync(process.execPath, [HOOK_BIN], {
-    cwd: root,
-    env,
-    input: JSON.stringify({ cwd: root, session_id: "s1", tool_name: "Bash" }),
-    encoding: "utf8",
-  });
-  assert.match(outFirst, /Tracker updates from owner:/);
-  assert.match(outFirst, /action pause h1: Hooked task/);
-  const outSecond = execFileSync(process.execPath, [HOOK_BIN], {
-    cwd: root,
-    env,
-    input: JSON.stringify({ cwd: root, session_id: "s1" }),
-    encoding: "utf8",
-  });
-  assert.equal(outSecond, "");
+  assert.match(runHook([], root, { cwd: root, session_id: "s-claude", hook_event_name: "UserPromptSubmit" }), /action pause h1/);
+  assert.equal(runHook([], root, { cwd: root, session_id: "s-claude", hook_event_name: "UserPromptSubmit" }), "");
+
+  // Codex: JSON hookSpecificOutput.additionalContext exact-once.
+  add(tracker, "h2", "Codex task", { status: "working", thread: "s-codex" }, env);
+  applyAction(tracker, { type: "pause", id: "h2" }, env);
+  const codexOut = JSON.parse(runHook(["--agent", "codex"], root, { cwd: root, session_id: "s-codex", hook_event_name: "UserPromptSubmit" }));
+  assert.match(codexOut.hookSpecificOutput.additionalContext, /action pause h2/);
+  assert.equal(runHook(["--agent", "codex"], root, { cwd: root, session_id: "s-codex", hook_event_name: "UserPromptSubmit" }), "");
+
+  // Grok: MUST NOT drain on UserPromptSubmit (stdout discarded by Grok); drains on PostToolUse into JSON additionalContext!
+  add(tracker, "h3", "Grok task", { status: "working", thread: "s-grok" }, env);
+  applyAction(tracker, { type: "pause", id: "h3" }, env);
+  assert.equal(runHook([], root, { cwd: root, session_id: "s-grok", hook_event_name: "UserPromptSubmit" }, { GROK_HOOK_EVENT: "UserPromptSubmit", GROK_SESSION_ID: "s-grok" }), "");
+  const grokOut = JSON.parse(runHook([], root, { cwd: root, session_id: "s-grok", hook_event_name: "PostToolUse" }, { GROK_HOOK_EVENT: "PostToolUse", GROK_SESSION_ID: "s-grok" }));
+  assert.match(grokOut.hookSpecificOutput.additionalContext, /action pause h3/);
+  assert.equal(runHook([], root, { cwd: root, session_id: "s-grok", hook_event_name: "PostToolUse" }, { GROK_HOOK_EVENT: "PostToolUse", GROK_SESSION_ID: "s-grok" }), "");
+
+  // AGY: MUST NOT drain on PostToolUse (emits {}); drains on PreInvocation into injectSteps.systemMessage!
+  add(tracker, "h4", "AGY task", { status: "working", thread: "c-agy" }, env);
+  applyAction(tracker, { type: "pause", id: "h4" }, env);
+  assert.deepEqual(JSON.parse(runHook(["--agent", "agy"], root, { cwd: root, conversationId: "c-agy", hookEventName: "PostToolUse", toolCall: { name: "run_command" } })), {});
+  const agyOut = JSON.parse(runHook(["--agent", "agy"], root, { cwd: root, conversationId: "c-agy", hookEventName: "PreInvocation" }));
+  assert.match(agyOut.injectSteps[0].systemMessage.systemMessage, /action pause h4/);
+  assert.deepEqual(JSON.parse(runHook(["--agent", "agy"], root, { cwd: root, conversationId: "c-agy", hookEventName: "PreInvocation" })), {});
 });
 
 test("tracker page script parses cleanly and all skill files contain zero em dashes", () => {
