@@ -87,14 +87,25 @@ them. Each task below has one recipe; read only the one you need.
 
 ## Hard rules for an agent
 
+Concurrent sessions need distinct notebook documents; session names alone do not create separate VMs.
+Before starting a notebook copy, clear copied outputs and enable its configured secret access.
+Reject copied tunnel URLs: verify the new runtime started after launch before connecting.
+For unattended Drive logs, a configured `RCLONE_CONFIG` secret can replace mount consent.
+Let VM code consume it without displaying its value; verify a private write/read round trip.
+Batch checkpoint publications to respect repository commit limits; never commit once per dependency.
+Structured-output distillation pilots must exercise nested output and match training/serving token and JSON key order.
+
 1. **Never type a credential into Colab or read one off a page.** The
    harness token is pasted by the user once; the YouTube cookie file is
    seeded by the user and never opened, printed, or copied by an agent.
    Google auth for the playwright starter is a cookie export the user
    installs with `auth install`; same rules as the YouTube file. Reading
    the tunnel URL off the notebook page is allowed but no longer needed.
-2. **A runtime costs compute units every minute.** Before starting a
-   session or a long job, state the cost: `connect` prints the GPU's rate
+2. **A runtime costs compute units every minute.** Build the inputs first
+   (dataset, scripts, config, a local dry run of the job script) and only
+   then `start`; a VM waiting for data burns units and its idle lease
+   (2026-12-01: a runtime sat idle while a dataset was still being
+   synthesised). Before starting a session or a long job, state the cost: `connect` prints the GPU's rate
    as units per hour and as a share of the monthly allowance; `keep
    --dry-run --minutes N` prices a stretch of time; `cost` shows this
    month's total and the balance. End every task with `node colab.mjs
