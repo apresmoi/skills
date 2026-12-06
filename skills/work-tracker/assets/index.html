@@ -32,9 +32,16 @@
   .bar { height: 1px; background: var(--line); }
   .bar i { display: block; height: 1px; background: var(--done); box-shadow: 0 0 0 0.5px var(--done); transition: width 0.4s; }
   .overall { margin: 14px 0 12px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 0 18px; color: var(--mute); }
-  .chips span::before { content: attr(data-mark) " "; color: var(--tone); }
-  .chips b { color: var(--ink); font-weight: 400; }
+  .chips { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; color: var(--mute); }
+  .chips span { font-size: 11.5px; }
+  .chips b { font-weight: 400; }
+  .chips .loud { font-size: 13px; color: var(--ink); }
+  .chips .loud::before { content: attr(data-mark) " "; color: var(--tone); }
+  .ask { margin: 16px 0 4px; padding: 10px 14px; border: 1px solid var(--waiting); border-left-width: 3px; }
+  .ask .head { color: var(--waiting); font-weight: 600; }
+  .ask button { display: block; width: 100%; padding: 1px 0; }
+  .ask button::before { content: "› "; color: var(--waiting); }
+  .ask button:hover { background: var(--soft); }
   .kpis { display: flex; flex-wrap: wrap; gap: 8px 44px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
   .kpi { display: flex; flex-direction: column; line-height: 1.5; }
   .kpi small { font-size: 11px; color: var(--mute); }
@@ -104,6 +111,8 @@
 const GLYPH = { planned: "·", next: "→", working: "▶︎", paused: "‖", waiting: "◷", stopped: "■", dropped: "✕", done: "✓" };
 const LABEL = { waiting: "waiting on you" };
 const CLOSED = new Set(["done", "dropped"]);
+const ORDER = ["working", "next", "paused", "stopped", "planned", "dropped", "done"];
+const LOUD = new Set(["working", "next"]);
 const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "model", "pr"];
 const PROVIDERS = [
   ["claude", "✳", /claude|anthropic|opus|sonnet|haiku/],
@@ -292,6 +301,7 @@ function branch(task) {
   const node = el("div", "node", dot(task.status), text, meter, meta);
   node.onclick = () => toggle(ui.tasks, task.id);
   const item = el("li", `${closed ? "closed" : ""} ${task.status === "dropped" ? "gone" : ""}`, node);
+  item.dataset.id = task.id;
   if (ui.tasks.has(task.id)) item.append(detail(task));
   const kids = list(task.kids, task.id);
   if (kids.length) item.append(el("ul", "", ...kids));
@@ -347,15 +357,27 @@ function render() {
   const live = all.filter((task) => !task.kids.length && task.status !== "dropped");
   const done = live.filter((task) => task.status === "done").length;
   const last = data.events.at(-1);
-  document.title = `${data.name} tracker`;
 
-  const chips = el("div", "chips", ...Object.keys(GLYPH).map((status) => {
-    const count = all.filter((task) => task.status === status).length;
-    if (!count) return null;
-    const chip = tone(el("span", "", el("b", "", String(count)), ` ${LABEL[status] || status}`), status);
+  const by = (status) => all.filter((task) => task.status === status);
+  const chips = el("div", "chips", ...ORDER.map((status) => {
+    if (!by(status).length) return null;
+    const chip = tone(el("span", LOUD.has(status) ? "loud" : "", el("b", "", String(by(status).length)), ` ${status}`), status);
     chip.dataset.mark = GLYPH[status];
     return chip;
   }));
+  const asks = by("waiting");
+  document.title = `${asks.length ? `(${asks.length}) ` : ""}${data.name} tracker`;
+  const ask = asks.length ? el("div", "ask", el("div", "head", `${GLYPH.waiting} ${asks.length} waiting on you`),
+    ...asks.map((task) => {
+      const line = el("button", "", el("span", "title", task.title), task.note ? el("span", "note", task.note) : null);
+      line.onclick = () => {
+        ui.tab = "tree";
+        ui.tasks.add(task.id);
+        render();
+        document.querySelector(`li[data-id="${CSS.escape(task.id)}"]`)?.scrollIntoView({ block: "center" });
+      };
+      return line;
+    })) : null;
   const total = Object.values(spend).reduce((sum, tokens) => sum + tokens, 0);
   const worked = all.reduce((sum, task) => sum + (task.kids.length ? 0 : elapsed(task) || 0), 0);
   const kpi = (label, value, sub) => el("div", "kpi", el("small", "", label), el("span", "", value), sub ? el("span", "sub", sub) : null);
@@ -366,7 +388,7 @@ function render() {
   document.getElementById("summary").replaceChildren(
     el("div", "top", el("h1", "", data.name), el("span", "mute", last ? `updated ${when(last.ts)}` : ""),
       el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
-    el("div", "overall", bar(live.length ? done / live.length : 0)), chips, kpis);
+    ask, el("div", "overall", bar(live.length ? done / live.length : 0)), chips, kpis);
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
   const view = document.getElementById("view");
