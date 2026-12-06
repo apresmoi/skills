@@ -1,112 +1,80 @@
 #!/usr/bin/env node
-// Work tracker: events.jsonl is the append-only history, events.js feeds the page.
-import { execFileSync } from "node:child_process";
+// Global work-tracker CLI: append-only events.jsonl per repo, lean folded offline snapshots,
+// shared lazy local hub for live multi-repo UI, and durable file-backed click delivery.
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import {
+  DIR,
+  FIELDS,
+  GLYPH,
+  MEDIA_EXT,
+  Refused,
+  RepoCache,
+  appendRawEvent,
+  asking,
+  atomicWriteJson,
+  blockers,
+  detectHarness,
+  detectThread,
+  drainPending,
+  findTracker,
+  hubVersion,
+  isBlocked,
+  isSnoozed,
+  listPending,
+  listRepos,
+  parseAfter,
+  parseBlocker,
+  parseUntil,
+  pidAlive,
+  readJsonSafe,
+  readServer,
+  recordAction,
+  recordAnswers,
+  refuse,
+  registerRepo,
+  serverFile,
+  stateDir,
+  wakeAt,
+  writeOfflineSnapshot,
+} from "./store.mjs";
 import { collect } from "./usage.mjs";
 
-export const GLYPH = {
-  planned: "·", next: "→", working: "▶", paused: "⏸",
-  waiting: "⏳", stopped: "⏹", dropped: "✗", done: "✓",
+export {
+  GLYPH,
+  asking,
+  blockers,
+  detectHarness,
+  detectThread,
+  isBlocked,
+  isSnoozed,
+  listRepos,
+  parseAfter,
+  parseBlocker,
+  parseUntil,
+  wakeAt,
 };
-const FIELDS = [
-  "title", "parent", "status", "progress", "note", "desc", "agent", "model",
-  "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread",
-];
-const MEDIA_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
-const DIR = ".tracker";
-const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "index.html");
 
-class Refused extends Error {}
-const refuse = (message) => { throw new Refused(message); };
-
-// Infer which editor or agent harness is driving this shell so the page can match its palette.
-export function detectHarness(env = process.env) {
-  if (env.T3CODE_CLI_PATH || env.T3CODE_THREAD_ID || env.T3_ACP_MCP_ENDPOINT) return "t3-code";
-  if (env.CURSOR_TRACE_ID || env.CURSOR_AGENT || /^cursor$/i.test(env.TERM_PROGRAM ?? "")) return "cursor";
-  if (env.VSCODE_PID || env.VSCODE_IPC_HOOK_CLI || /^vscode$/i.test(env.TERM_PROGRAM ?? "")) return "vscode";
-  if (env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT) return "claude";
-  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI) return "codex";
-  return null;
-}
-
-export function detectThread(env = process.env) {
-  return env.T3CODE_THREAD_ID || env.CODEX_THREAD_ID || env.CLAUDE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || null;
-}
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SKILL_DIR = path.resolve(HERE, "..");
+const PAGE = path.join(SKILL_DIR, "assets", "index.html");
+const HUB_SCRIPT = path.join(HERE, "hub.mjs");
+const HOOK_SCRIPT = path.join(HERE, "hook.mjs");
 
 export function find(start) {
-  for (let folder = path.resolve(start); ; folder = path.dirname(folder)) {
-    if (fs.existsSync(path.join(folder, DIR))) return path.join(folder, DIR);
-    if (folder === path.dirname(folder)) refuse("no .tracker folder here or above; run `track.mjs init` first");
-  }
+  const found = findTracker(start);
+  if (!found) refuse("no .tracker folder here or above; run `track.mjs init` first");
+  return found;
 }
 
 export function read(tracker) {
   const lines = fs.readFileSync(path.join(tracker, "events.jsonl"), "utf8").split("\n");
   return lines.filter((line) => line.trim()).map((line) => JSON.parse(line));
-}
-
-export function wakeAt(until) {
-  if (!until) return null;
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(until) ? `${until}T00:00:00` : until;
-  const ms = Date.parse(iso);
-  return Number.isNaN(ms) ? null : ms;
-}
-
-export function isSnoozed(task, now = Date.now()) {
-  const at = wakeAt(task.until);
-  return at != null && at > now;
-}
-
-export function parseUntil(text) {
-  if (text == null) return undefined;
-  const trimmed = String(text).trim();
-  if (!trimmed || /^(clear|none)$/i.test(trimmed)) return "";
-  if (wakeAt(trimmed) == null) refuse(`not a valid date or timestamp for --until: ${text}`);
-  return trimmed;
-}
-
-export function parseAfter(text, tasks) {
-  if (text == null) return undefined;
-  const trimmed = String(text).trim();
-  if (!trimmed || /^(clear|none)$/i.test(trimmed)) return [];
-  const ids = trimmed.split(",").map((each) => each.trim()).filter(Boolean);
-  for (const dep of ids) {
-    if (!tasks.has(dep)) refuse(`dependency \`${dep}\` does not exist`);
-  }
-  return [...new Set(ids)];
-}
-
-export function parseBlocker(text) {
-  if (text == null) return undefined;
-  const trimmed = String(text).trim();
-  if (!trimmed || /^(clear|none)$/i.test(trimmed)) return "";
-  return trimmed;
-}
-
-// Active prerequisites holding a task back (date, unfinished dependencies, or named external blocker).
-export function blockers(task, tasks, now = Date.now()) {
-  if (!task || task.kind === "wish" || task.status === "done" || task.status === "dropped") return [];
-  const list = [];
-  if (isSnoozed(task, now)) list.push({ kind: "until", until: task.until });
-  if (Array.isArray(task.after) && task.after.length) {
-    const pending = task.after.filter((id) => tasks.get(id)?.status !== "done");
-    if (pending.length) list.push({ kind: "after", ids: pending });
-  }
-  if (task.blocker) {
-    // A blocker paired with a wake date clears once the wake date arrives; a standalone blocker holds until cleared.
-    const expiredDate = task.until && !isSnoozed(task, now);
-    if (!expiredDate) list.push({ kind: "blocker", label: task.blocker });
-  }
-  return list;
-}
-
-export function isBlocked(task, tasks, now = Date.now()) {
-  return blockers(task, tasks, now).length > 0;
 }
 
 // Replay the history into the current state of every task and wish, in creation order.
@@ -140,81 +108,19 @@ export function fold(events) {
   return tasks;
 }
 
-function readHarness(tracker) {
-  const file = path.join(tracker, "events.js");
-  if (!fs.existsSync(file)) return null;
-  const match = /"harness":"([^"]+)"/.exec(fs.readFileSync(file, "utf8").slice(0, 512));
-  return match ? match[1] : null;
-}
-
-function pidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; }
-}
-
-function readInboxes(tracker) {
-  const file = path.join(tracker, "inbox.js");
-  if (!fs.existsSync(file)) return [];
+// Agent session tokens, counted since the tracker started using shared state cache.
+export function usage(tracker, events = read(tracker), home, env = process.env) {
   try {
-    const raw = fs.readFileSync(file, "utf8").replace(/^[^=]*=\s*/, "").replace(/;\s*$/, "");
-    const parsed = JSON.parse(raw);
-    const list = Array.isArray(parsed.listeners)
-      ? parsed.listeners
-      : (parsed.port && parsed.token ? [parsed] : []);
-    return list.filter((entry) => entry && entry.port && entry.token && (entry.pid == null || pidAlive(entry.pid)));
-  } catch {
-    return [];
-  }
-}
-
-function writeInboxes(tracker, listeners) {
-  const file = path.join(tracker, "inbox.js");
-  if (!listeners.length) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  const latest = listeners.at(-1);
-  const payload = { port: latest.port, token: latest.token, actions: Boolean(latest.actions), listeners };
-  const draft = path.join(tracker, `inbox.js.tmp-${process.pid}`);
-  fs.writeFileSync(draft, `window.TRACKER_INBOX = ${JSON.stringify(payload)};\n`);
-  fs.renameSync(draft, file);
-}
-
-export function pruneInboxes(tracker) {
-  const file = path.join(tracker, "inbox.js");
-  if (!fs.existsSync(file)) return [];
-  const alive = readInboxes(tracker);
-  writeInboxes(tracker, alive);
-  return alive;
-}
-
-function publish(tracker, events, env = process.env) {
-  const name = events.find((event) => event.project)?.project ?? path.basename(path.dirname(tracker));
-  let about;
-  for (const event of events) if (event.about != null) about = event.about;
-  const harness = detectHarness(env) ?? readHarness(tracker);
-  const draft = path.join(tracker, "events.js.tmp");
-  const payload = { name };
-  if (about) payload.about = about;
-  if (harness) payload.harness = harness;
-  payload.events = events;
-  fs.writeFileSync(draft, `window.TRACKER = ${JSON.stringify(payload)};\n`);
-  fs.renameSync(draft, path.join(tracker, "events.js"));
-  pruneInboxes(tracker);
-  if (events.length) usage(tracker, events);
-}
-
-// Agent session tokens, counted since the tracker started. Never blocks recording an event.
-export function usage(tracker, events = read(tracker), home) {
-  try {
-    return collect(tracker, new Date(events[0].ts), home);
+    if (!events.length) return null;
+    const cacheFile = path.join(stateDir(env), "usage-cache.json");
+    return collect(tracker, new Date(events[0].ts), home, { cacheFile, writeFile: false });
   } catch (error) {
     console.error(`track: could not read agent usage (${error.message})`);
     return null;
   }
 }
 
-// Copy a local visual capture into .tracker/media/ under a content-hashed name so file:// pages always load it.
+// Copy a local visual capture into .tracker/media/ under a content-hashed name so file:// and hub both load it.
 export function stageMedia(tracker, source, cwd = process.cwd()) {
   if (!source) return undefined;
   const clean = source.replaceAll("\\", "/");
@@ -239,12 +145,8 @@ export function stageMedia(tracker, source, cwd = process.cwd()) {
 }
 
 function append(tracker, fields, env = process.env) {
-  const event = { ts: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
-  const thread = fields.id && fields.thread === undefined ? detectThread(env) : undefined;
-  for (const [key, value] of Object.entries(fields)) if (value != null) event[key] = value;
-  if (thread) event.thread = thread;
-  fs.appendFileSync(path.join(tracker, "events.jsonl"), `${JSON.stringify(event)}\n`);
-  publish(tracker, read(tracker), env);
+  appendRawEvent(tracker, fields, env);
+  writeOfflineSnapshot(tracker, { env });
 }
 
 // Keep the tracker out of git without touching the shared .gitignore.
@@ -270,19 +172,25 @@ export function init(root, name, env = process.env, aboutText) {
   fs.mkdirSync(tracker, { recursive: true });
   fs.copyFileSync(PAGE, path.join(tracker, "index.html"));
   fs.cpSync(path.join(path.dirname(PAGE), "icons"), path.join(tracker, "icons"), { recursive: true });
+  // Retire legacy per-repo polling artifacts now handled by the shared hub and global state.
+  for (const legacy of ["inbox.js", "usage.js", "usage-cache.json"]) {
+    fs.rmSync(path.join(tracker, legacy), { force: true });
+  }
   const fresh = !fs.existsSync(path.join(tracker, "events.jsonl"));
   if (fresh) {
     fs.writeFileSync(path.join(tracker, "events.jsonl"), "");
     append(tracker, { project: name ?? path.basename(root), about: aboutText }, env);
+  } else if (aboutText != null) {
+    append(tracker, { about: aboutText }, env);
   } else {
-    if (aboutText != null) append(tracker, { about: aboutText }, env);
-    else publish(tracker, read(tracker), env);
+    writeOfflineSnapshot(tracker, { env });
   }
-  return { tracker, fresh, ignored: exclude(root) };
+  const reg = registerRepo(tracker, name, env);
+  return { tracker, fresh, ignored: exclude(root), slug: reg.slug };
 }
 
-export function about(tracker, text) {
-  append(tracker, { about: text.trim() });
+export function about(tracker, text, env = process.env) {
+  append(tracker, { about: text.trim() }, env);
 }
 
 function prepareFields(tracker, fields, tasks) {
@@ -294,181 +202,292 @@ function prepareFields(tracker, fields, tasks) {
   return next;
 }
 
-export function add(tracker, id, title, fields = {}) {
+export function add(tracker, id, title, fields = {}, env = process.env) {
   const tasks = fold(read(tracker));
   if (tasks.has(id)) refuse(`task \`${id}\` already exists; use \`set\` or \`note\``);
   if (fields.parent && !tasks.has(fields.parent)) refuse(`parent \`${fields.parent}\` does not exist`);
   const next = prepareFields(tracker, fields, tasks);
-  append(tracker, { id, title, kind: "task", status: "planned", ...next });
+  append(tracker, { id, title, kind: "task", status: "planned", ...next }, env);
 }
 
-export function change(tracker, id, fields) {
+export function change(tracker, id, fields, env = process.env) {
   const tasks = fold(read(tracker));
   if (!tasks.has(id)) refuse(`task \`${id}\` does not exist; use \`add\``);
   const next = prepareFields(tracker, fields, tasks);
-  append(tracker, { id, ...next });
+  append(tracker, { id, ...next }, env);
 }
 
-export function wish(tracker, id, title, fields = {}) {
+export function wish(tracker, id, title, fields = {}, env = process.env) {
   const tasks = fold(read(tracker));
   if (tasks.has(id)) refuse(`item \`${id}\` already exists`);
   const next = prepareFields(tracker, fields, tasks);
-  append(tracker, { id, title, kind: "wish", status: "idea", ...next });
+  append(tracker, { id, title, kind: "wish", status: "idea", ...next }, env);
 }
 
-export function promote(tracker, id, fields = {}) {
+export function promote(tracker, id, fields = {}, env = process.env) {
   const tasks = fold(read(tracker));
   const item = tasks.get(id);
   if (!item) refuse(`wish \`${id}\` does not exist`);
   if (item.kind !== "wish") refuse(`\`${id}\` is already in the work tree`);
   if (fields.parent && !tasks.has(fields.parent)) refuse(`parent \`${fields.parent}\` does not exist`);
   const next = prepareFields(tracker, fields, tasks);
-  append(tracker, { id, kind: "task", status: next.status ?? "next", ...next });
+  append(tracker, { id, kind: "task", status: next.status ?? "next", ...next }, env);
 }
 
-export function prune(tracker, id, fields = {}) {
+export function prune(tracker, id, fields = {}, env = process.env) {
   const tasks = fold(read(tracker));
   const item = tasks.get(id);
   if (!item) refuse(`wish \`${id}\` does not exist`);
   if (item.kind !== "wish") refuse(`\`${id}\` is a task, not a wish; use \`set ${id} dropped\``);
   const next = prepareFields(tracker, fields, tasks);
-  append(tracker, { id, status: "pruned", ...next });
+  append(tracker, { id, status: "pruned", ...next }, env);
 }
 
-// Questions the owner has not answered yet (and whose gates have all cleared).
-export function asking(tasks, now = Date.now()) {
-  return [...tasks.values()].filter((task) => task.kind !== "wish" && task.status === "waiting" && task.ask && !task.answer && !isBlocked(task, tasks, now));
+export function ask(tracker, id, question, options = [], fields = {}, env = process.env) {
+  change(tracker, id, { ...fields, status: "waiting", ask: { question, options } }, env);
 }
 
-export function ask(tracker, id, question, options = [], fields = {}) {
-  change(tracker, id, { ...fields, status: "waiting", ask: { question, options } });
+export function answer(tracker, answers, env = process.env) {
+  return recordAnswers(tracker, answers, { env }).lines;
 }
 
-// Record the owner's answers, all or none, and return one plain line per answer.
-export function answer(tracker, answers) {
-  const open = new Map(asking(fold(read(tracker))).map((task) => [task.id, task]));
-  if (!Array.isArray(answers) || !answers.length) refuse("no answers");
-  const rows = answers.map(({ id, choice, text } = {}) => {
-    const task = open.get(id);
-    if (!task) refuse(`\`${id}\` has no open question`);
-    open.delete(id);
-    const reply = {};
-    if (choice) reply.choice = task.ask.options.includes(choice) ? choice : refuse(`\`${choice}\` is not an option for \`${id}\``);
-    if (typeof text === "string" && text.trim()) reply.text = text.trim();
-    if (!reply.choice && !reply.text) refuse(`empty answer for \`${id}\``);
-    return { id, question: task.ask.question, answer: reply };
-  });
-  for (const { id, answer: reply } of rows) append(tracker, { id, answer: reply });
-  return rows.map(({ id, question, answer: { choice, text } }) =>
-    `${id}: ${question} -> ${[choice, text].filter(Boolean).join("; ")}`);
+export function applyAction(tracker, action, env = process.env) {
+  return recordAction(tracker, action, { env }).lines;
 }
 
-// Apply one interactive board action from the tracker page (pause, resume, snooze, wake, promote, prune, steer).
-export function applyAction(tracker, action) {
-  if (!action || typeof action !== "object") refuse("missing action");
-  const { type, id, text, until } = action;
-  const tasks = fold(read(tracker));
-  const item = tasks.get(id);
-  if (!item) refuse(`unknown item \`${id}\``);
-  const noteText = typeof text === "string" && text.trim() ? text.trim() : "";
-  if (type === "pause") {
-    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
-    change(tracker, id, { status: "paused", note: noteText || "Paused from tracker" });
-    return [`action pause ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`];
-  }
-  if (type === "resume") {
-    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
-    change(tracker, id, { status: "working", note: noteText || "Resumed from tracker" });
-    return [`action resume ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`];
-  }
-  if (type === "snooze") {
-    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
-    const date = parseUntil(until);
-    if (!date) refuse("snooze requires a date");
-    change(tracker, id, { until: date, note: noteText || `Snoozed until ${date} from tracker` });
-    return [`action snooze ${id}: ${item.title} -> until ${date}`];
-  }
-  if (type === "wake") {
-    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
-    change(tracker, id, { until: "clear", blocker: "clear", note: noteText || "Woken from tracker" });
-    return [`action wake ${id}: ${item.title}`];
-  }
-  if (type === "promote") {
-    promote(tracker, id, { status: "next", note: noteText || "Promoted from tracker" });
-    return [`action promote ${id}: ${item.title} -> next`];
-  }
-  if (type === "prune") {
-    prune(tracker, id, { note: noteText || "Pruned from tracker" });
-    return [`action prune ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`];
-  }
-  if (type === "nudge") {
-    if (!noteText) refuse("empty steer message");
-    change(tracker, id, { note: `Owner: ${noteText}` });
-    return [`action steer ${id}: ${item.title} -> ${noteText}`];
-  }
-  refuse(`unknown action: ${type}`);
+export function pending(tracker, options = {}) {
+  return listPending(tracker, options);
 }
 
-// Wait on 127.0.0.1 for one post (answers or a board action) from the page.
-// Multiple agents in the same repo keep separate entries in .tracker/inbox.js; dead PIDs are pruned automatically.
-export function inbox(tracker, port = 0, { allowActions = false, env = process.env } = {}) {
-  if (!allowActions && !asking(fold(read(tracker))).length) refuse("no open questions; use `ask` first");
-  const token = crypto.randomBytes(16).toString("hex");
-  const thread = detectThread(env);
-  const removeSelf = () => {
-    const rest = readInboxes(tracker).filter((entry) => entry.token !== token);
-    writeInboxes(tracker, rest);
-  };
-  const quit = () => { removeSelf(); process.exit(130); };
-  process.once("SIGINT", quit).once("SIGTERM", quit);
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((request, response) => {
-      const reply = (code, body) => {
-        response.writeHead(code, {
-          "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type",
-          "Access-Control-Allow-Private-Network": "true", "Content-Type": "application/json", Connection: "close",
-        });
-        response.end(JSON.stringify(body));
-      };
-      if (request.method === "OPTIONS") return reply(200, {});
-      if (request.method === "GET") return reply(200, { ok: true, thread, actions: true });
-      if (request.method !== "POST") return reply(405, { error: "post answers or an action" });
-      let body = "";
-      request.setEncoding("utf8");
-      request.on("data", (chunk) => { body += chunk; if (body.length > 100000) request.destroy(); });
-      request.on("end", () => {
-        let lines;
-        try {
-          const sent = JSON.parse(body);
-          if (sent.token !== token) return reply(403, { error: "wrong token" });
-          lines = sent.action ? applyAction(tracker, sent.action) : answer(tracker, sent.answers);
-        } catch (error) {
-          return reply(400, { error: error.message });
-        }
-        reply(200, { ok: true, lines });
-        removeSelf();
-        server.close();
-        process.off("SIGINT", quit).off("SIGTERM", quit);
+export function drain(tracker, { env = process.env, thread = detectThread(env), all = false, kinds = null } = {}) {
+  return drainPending(tracker, { thread, all, kinds, env });
+}
+
+async function probeHub(info) {
+  if (!info?.port) return null;
+  try {
+    const res = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(400) });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function stopHub(env = process.env) {
+  const info = readServer(env);
+  if (!info) return false;
+  try {
+    await fetch(`http://127.0.0.1:${info.port}/api/shutdown`, {
+      method: "POST",
+      headers: { "X-Tracker-Token": info.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ token: info.token }),
+      signal: AbortSignal.timeout(600),
+    });
+  } catch {}
+  for (let i = 0; i < 25 && pidAlive(info.pid); i++) {
+    await new Promise((wait) => setTimeout(wait, 40));
+  }
+  if (pidAlive(info.pid)) {
+    try { process.kill(info.pid, "SIGTERM"); } catch {}
+    for (let i = 0; i < 15 && pidAlive(info.pid); i++) {
+      await new Promise((wait) => setTimeout(wait, 40));
+    }
+  }
+  const latest = readJsonSafe(serverFile(env));
+  if (latest && latest.pid === info.pid) {
+    try { fs.rmSync(serverFile(env), { force: true }); } catch {}
+  }
+  return true;
+}
+
+// Start the shared lazy local hub on demand, or restart it cleanly if its code version changed.
+export async function ensureHub(env = process.env) {
+  if (env.WORK_TRACKER_NO_HUB === "1") return null;
+  const wantVersion = hubVersion(SKILL_DIR);
+  const existing = readServer(env);
+  if (existing) {
+    const health = await probeHub(existing);
+    if (health?.ok && health.version === wantVersion) return existing;
+    if (health?.ok) await stopHub(env);
+  }
+
+  fs.mkdirSync(stateDir(env), { recursive: true });
+  const lockFile = path.join(stateDir(env), ".hub-start.lock");
+  let lockFd = null;
+  const lockDeadline = Date.now() + 2500;
+  while (lockFd === null && Date.now() < lockDeadline) {
+    try {
+      lockFd = fs.openSync(lockFile, "wx");
+    } catch (error) {
+      if (error?.code !== "EEXIST") break;
+      try {
+        if (Date.now() - fs.statSync(lockFile).mtimeMs > 5000) fs.rmSync(lockFile, { force: true });
+      } catch {}
+      await new Promise((wait) => setTimeout(wait, 40));
+    }
+  }
+
+  try {
+    const raced = readServer(env);
+    if (raced) {
+      const health = await probeHub(raced);
+      if (health?.ok && health.version === wantVersion) return raced;
+      if (health?.ok) await stopHub(env);
+    }
+    const child = spawn(process.execPath, [HUB_SCRIPT], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...env },
+    });
+    child.unref();
+    for (let i = 0; i < 60; i++) {
+      await new Promise((wait) => setTimeout(wait, 40));
+      const next = readServer(env);
+      if (!next) continue;
+      const health = await probeHub(next);
+      if (health?.ok && health.version === wantVersion) return next;
+    }
+    return null;
+  } finally {
+    if (lockFd !== null) {
+      try { fs.closeSync(lockFd); } catch {}
+      try { fs.rmSync(lockFile, { force: true }); } catch {}
+    }
+  }
+}
+
+// Watch .tracker/events.jsonl directly for durable owner clicks or answers.
+// Never opens ephemeral per-agent ports, so multiple agents coexist and survive hub restarts cleanly.
+async function waitForQueue(tracker, { kinds = null, thread, all = false, env = process.env } = {}) {
+  const effectiveThread = all ? null : (thread !== undefined ? thread : detectThread(env));
+  const hub = await ensureHub(env);
+  if (hub) writeOfflineSnapshot(tracker, { env });
+
+  const immediate = drainPending(tracker, { thread: effectiveThread, all, kinds, env });
+  if (immediate.length) return immediate;
+
+  const file = path.join(tracker, "events.jsonl");
+  let lastSize = fs.existsSync(file) ? fs.statSync(file).size : 0;
+
+  return new Promise((resolve) => {
+    let done = false;
+    let watcher = null;
+    let timer = null;
+
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      try { watcher?.close(); } catch {}
+      process.off("SIGINT", onSignal).off("SIGTERM", onSignal);
+    };
+    const onSignal = () => { cleanup(); process.exit(130); };
+    process.once("SIGINT", onSignal).once("SIGTERM", onSignal);
+
+    const check = () => {
+      if (done) return;
+      try {
+        const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
+        if (size === lastSize) return;
+        lastSize = size;
+      } catch {
+        return;
+      }
+      const lines = drainPending(tracker, { thread: effectiveThread, all, kinds, env });
+      if (lines.length) {
+        cleanup();
         resolve(lines);
+      }
+    };
+
+    try {
+      watcher = fs.watch(tracker, (_kind, filename) => {
+        if (!filename || filename === "events.jsonl") check();
       });
-    });
-    server.on("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      const actualPort = server.address().port;
-      const alive = readInboxes(tracker).filter((entry) => entry.token !== token && (!thread || entry.thread !== thread));
-      alive.push({ port: actualPort, token, pid: process.pid, thread, actions: true });
-      writeInboxes(tracker, alive);
-      console.error(`track: listening on 127.0.0.1:${actualPort} for ${allowActions ? "answers or actions" : "answers"}`);
-    });
+      watcher.on("error", () => {});
+    } catch {}
+    timer = setInterval(check, 250);
+    const what = kinds ? "answers" : "answers or actions";
+    console.error(`track: watching ${path.basename(path.dirname(tracker))} for ${what}${hub ? ` (hub :${hub.port})` : ""}`);
   });
 }
 
-export function watch(tracker, port = 0, options = {}) {
-  return inbox(tracker, port, { ...options, allowActions: true });
+export async function inbox(tracker, optionsOrPort = {}, extra = {}) {
+  const opts = typeof optionsOrPort === "number" ? extra : optionsOrPort;
+  const env = opts.env ?? process.env;
+  const thread = opts.all ? null : (opts.thread !== undefined ? opts.thread : detectThread(env));
+  const store = new RepoCache(tracker);
+  store.sync();
+  const hasOpen = asking(store.tasks).length > 0;
+  const hasQueued = listPending(tracker, { thread, all: Boolean(opts.all), kinds: ["answer"] }).length > 0;
+  if (!opts.allowActions && !hasOpen && !hasQueued) refuse("no open questions; use `ask` first");
+  return waitForQueue(tracker, { ...opts, kinds: opts.allowActions ? null : ["answer"], env });
 }
 
-export function budget(tracker, provider, tokens) {
-  append(tracker, { budget: { provider: provider.toLowerCase(), tokens } });
+export async function watch(tracker, optionsOrPort = {}, extra = {}) {
+  const opts = typeof optionsOrPort === "number" ? extra : optionsOrPort;
+  return waitForQueue(tracker, { ...opts, kinds: null });
+}
+
+function hookSettingsPath(env = process.env) {
+  return env.WORK_TRACKER_CLAUDE_SETTINGS
+    ? path.resolve(env.WORK_TRACKER_CLAUDE_SETTINGS)
+    : path.join(os.homedir(), ".claude", "settings.json");
+}
+
+function hookCommand() {
+  const stable = path.join(os.homedir(), ".claude", "skills", "work-tracker", "scripts", "hook.mjs");
+  const script = fs.existsSync(stable) ? stable : HOOK_SCRIPT;
+  return `node ${script}`;
+}
+
+function isTrackerHook(entry) {
+  const list = Array.isArray(entry?.hooks) ? entry.hooks : [];
+  return list.some((h) => typeof h?.command === "string" && h.command.includes("work-tracker/scripts/hook.mjs"));
+}
+
+export function hooksStatus(env = process.env) {
+  const file = hookSettingsPath(env);
+  const settings = readJsonSafe(file, {});
+  const events = ["UserPromptSubmit", "PostToolUse"];
+  const active = events.filter((ev) => Array.isArray(settings?.hooks?.[ev]) && settings.hooks[ev].some(isTrackerHook));
+  return { file, installed: active.length === events.length, events: active, command: hookCommand() };
+}
+
+export function installHooks(env = process.env) {
+  const file = hookSettingsPath(env);
+  const settings = readJsonSafe(file, {}) || {};
+  if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
+  const cmd = hookCommand();
+  const entry = { hooks: [{ type: "command", command: cmd }] };
+  for (const ev of ["UserPromptSubmit", "PostToolUse"]) {
+    const list = Array.isArray(settings.hooks[ev]) ? settings.hooks[ev].filter((e) => !isTrackerHook(e)) : [];
+    list.push(entry);
+    settings.hooks[ev] = list;
+  }
+  atomicWriteJson(file, settings);
+  return hooksStatus(env);
+}
+
+export function uninstallHooks(env = process.env) {
+  const file = hookSettingsPath(env);
+  if (!fs.existsSync(file)) return hooksStatus(env);
+  const settings = readJsonSafe(file, {}) || {};
+  if (settings.hooks && typeof settings.hooks === "object") {
+    for (const ev of Object.keys(settings.hooks)) {
+      if (!Array.isArray(settings.hooks[ev])) continue;
+      settings.hooks[ev] = settings.hooks[ev].filter((e) => !isTrackerHook(e));
+      if (!settings.hooks[ev].length) delete settings.hooks[ev];
+    }
+    if (!Object.keys(settings.hooks).length) delete settings.hooks;
+    atomicWriteJson(file, settings);
+  }
+  return hooksStatus(env);
+}
+
+export function budget(tracker, provider, count, env = process.env) {
+  append(tracker, { budget: { provider: provider.toLowerCase(), tokens: count } }, env);
 }
 
 // Read 1500, 12k or 1.2M as a token count.
@@ -516,10 +535,13 @@ const USAGE = `usage:
   track.mjs wish ID "TITLE" [--tag T] [options] capture a future idea in the wishlist
   track.mjs promote ID [--status S] [--parent ID] move a wishlist idea into the work tree
   track.mjs prune ID [--note TEXT]             discard a wishlist idea
-  track.mjs inbox [--port N]                   wait for the owner's answers from the page, print them, exit
-  track.mjs watch [--port N]                   wait for answers or one-click steering actions from the page, print, exit
+  track.mjs drain [--thread ID] [--all]        claim and print queued clicks/answers exact-once
+  track.mjs inbox [--thread ID] [--all]        wait for the owner's answers, print them, exit
+  track.mjs watch [--thread ID] [--all]        wait for answers or steering clicks, print, exit
+  track.mjs serve [--stop]                     start (or stop) the shared local hub and print URLs
+  track.mjs hooks [status|install|uninstall]   inspect or install the global Claude Code hook
   track.mjs budget PROVIDER TOKENS             token budget, for the percent used
-  track.mjs usage                              recount agent session tokens for the page
+  track.mjs usage                              recount agent session tokens
   track.mjs show                               print the task tree and wishlist
 options: --note TEXT --desc TEXT --agent NAME --model NAME --tokens N --pr URL --progress 0-100 --img FILE --caption TEXT --until DATE --after ID,ID --blocker TEXT --tag TAG
 statuses: ${Object.keys(GLYPH).join(" ")}`;
@@ -527,10 +549,14 @@ statuses: ${Object.keys(GLYPH).join(" ")}`;
 async function main() {
   const { values, positionals: [command, ...rest] } = parseArgs({
     allowPositionals: true,
-    options: Object.fromEntries(
-      ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag"]
-        .map((name) => [name, { type: "string" }]),
-    ),
+    options: {
+      ...Object.fromEntries(
+        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread"]
+          .map((name) => [name, { type: "string" }]),
+      ),
+      all: { type: "boolean" },
+      stop: { type: "boolean" },
+    },
   });
   const status = (value) => (value in GLYPH ? value : refuse(`unknown status: ${value}`));
   const extra = {
@@ -542,13 +568,69 @@ async function main() {
     tokens: values.tokens && tokens(values.tokens),
     progress: values.progress && Math.min(100, Math.max(0, Number.parseInt(values.progress, 10) || 0)),
   };
+
+  if (command === "hooks") {
+    const sub = rest[0] || "status";
+    if (sub === "install") {
+      const st = installHooks();
+      console.log(`installed global hook in ${st.file} (${st.events.join(", ")})`);
+      return;
+    }
+    if (sub === "uninstall") {
+      const st = uninstallHooks();
+      console.log(`removed work-tracker hook from ${st.file}`);
+      return;
+    }
+    if (sub === "status") {
+      const st = hooksStatus();
+      console.log(`${st.installed ? "installed" : "not installed"} (${st.file})`);
+      if (st.installed) console.log(`events: ${st.events.join(", ")}\ncommand: ${st.command}`);
+      return;
+    }
+    refuse(USAGE);
+  }
+
+  if (command === "serve") {
+    if (values.stop) {
+      const stopped = await stopHub();
+      console.log(stopped ? "hub stopped" : "hub was not running");
+      return;
+    }
+    const hub = await ensureHub();
+    if (!hub) refuse("could not start local hub");
+    const found = findTracker(process.cwd());
+    if (found) {
+      const { reg } = writeOfflineSnapshot(found);
+      console.log(`repo:     http://127.0.0.1:${hub.port}/?repo=${encodeURIComponent(reg.slug)}`);
+    }
+    console.log(`overview: http://127.0.0.1:${hub.port}/`);
+    return;
+  }
+
   if (command === "init") {
-    const { tracker, fresh, ignored } = init(process.cwd(), values.name, process.env, values.about);
+    const hub = await ensureHub();
+    const { tracker, fresh, ignored, slug } = init(process.cwd(), values.name, process.env, values.about);
     console.log(`${fresh ? "started" : "refreshed"} ${path.join(tracker, "index.html")}`);
+    if (hub) console.log(`live hub: http://127.0.0.1:${hub.port}/?repo=${encodeURIComponent(slug)}`);
     console.log(ignored ? "ignored through .git/info/exclude" : "not a git repo, nothing to ignore");
     return;
   }
+
   const tracker = find(process.cwd());
+  if (command === "drain" && !rest.length) {
+    for (const line of drain(tracker, { thread: values.thread, all: Boolean(values.all) })) console.log(line);
+    return;
+  }
+  if (command === "inbox" && !rest.length) {
+    for (const line of await inbox(tracker, { thread: values.thread, all: Boolean(values.all) })) console.log(line);
+    return;
+  }
+  if (command === "watch" && !rest.length) {
+    for (const line of await watch(tracker, { thread: values.thread, all: Boolean(values.all) })) console.log(line);
+    return;
+  }
+
+  let mutated = true;
   if (command === "about" && rest.length === 1) {
     about(tracker, rest[0]);
   } else if (command === "add" && rest.length === 2) {
@@ -566,12 +648,6 @@ async function main() {
     promote(tracker, rest[0], { ...extra, parent: values.parent, status: values.status ? status(values.status) : "next" });
   } else if (command === "prune" && rest.length === 1) {
     prune(tracker, rest[0], extra);
-  } else if (command === "inbox" && !rest.length) {
-    for (const line of await inbox(tracker, Number.parseInt(values.port ?? "0", 10) || 0)) console.log(line);
-    return;
-  } else if (command === "watch" && !rest.length) {
-    for (const line of await watch(tracker, Number.parseInt(values.port ?? "0", 10) || 0)) console.log(line);
-    return;
   } else if (command === "budget" && rest.length === 2) {
     budget(tracker, rest[0], tokens(rest[1]));
   } else if (command === "usage") {
@@ -579,8 +655,16 @@ async function main() {
     const sum = (kind) => rows.filter((row) => row.kind === kind).reduce((all, row) => all + row.input + row.output, 0);
     console.log(`agent sessions: ${rows.length} rows, main ${sum("main")} tokens, subagents ${sum("subagent")} tokens (cached reads not included)`);
     return;
-  } else if (command !== "show") {
+  } else if (command === "show") {
+    mutated = false;
+  } else {
     refuse(USAGE);
+  }
+
+  if (mutated) {
+    const hadHub = Boolean(readServer());
+    const hub = await ensureHub();
+    if (hub && !hadHub) writeOfflineSnapshot(tracker);
   }
   console.log(show(tracker));
 }

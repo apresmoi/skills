@@ -3,32 +3,92 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, test } from "node:test";
-import { about, add, answer, applyAction, ask, asking, blockers, change, detectHarness, fold, init, isBlocked, isSnoozed, parseUntil, promote, prune, pruneInboxes, read, show, stageMedia, tokens, usage, wakeAt, wish } from "./track.mjs";
+import { afterEach, beforeEach, test } from "node:test";
+import {
+  RepoCache,
+  readEventsPage,
+  registerRepo,
+  serverFile,
+} from "./store.mjs";
+import {
+  about,
+  add,
+  answer,
+  applyAction,
+  ask,
+  asking,
+  blockers,
+  change,
+  detectHarness,
+  drain,
+  ensureHub,
+  find,
+  fold,
+  hooksStatus,
+  init,
+  installHooks,
+  isBlocked,
+  isSnoozed,
+  parseUntil,
+  pending,
+  promote,
+  prune,
+  read,
+  show,
+  stageMedia,
+  stopHub,
+  tokens,
+  uninstallHooks,
+  usage,
+  wakeAt,
+  wish,
+} from "./track.mjs";
 
+const TRACK_BIN = new URL("./track.mjs", import.meta.url).pathname;
+const HOOK_BIN = new URL("./hook.mjs", import.meta.url).pathname;
+
+const CLEAN_ENV = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !/^(T3CODE_|T3_|CODEX_|CLAUDE|CURSOR_|VSCODE_|ANTIGRAVITY_|WORK_TRACKER_)/.test(k)),
+);
+
+let stateRoot;
+let env;
 let root;
 let tracker;
+
 beforeEach(() => {
+  stateRoot = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-state-"));
+  env = { ...CLEAN_ENV, WORK_TRACKER_STATE_DIR: stateRoot, WORK_TRACKER_NO_HUB: "1" };
   root = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-"));
   execFileSync("git", ["init", "-q", root]);
-  tracker = init(root, "demo").tracker;
+  tracker = init(root, "demo", env).tracker;
 });
 
-test("init is ignored once and keeps the history", () => {
-  add(tracker, "a", "First");
-  const again = init(root);
+afterEach(async () => {
+  await stopHub({ ...process.env, WORK_TRACKER_STATE_DIR: stateRoot }).catch(() => {});
+  fs.rmSync(stateRoot, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test("init is ignored once, keeps history, and cleans legacy files", () => {
+  fs.writeFileSync(path.join(tracker, "inbox.js"), "legacy");
+  fs.writeFileSync(path.join(tracker, "usage.js"), "legacy");
+  add(tracker, "a", "First", {}, env);
+  const again = init(root, undefined, env);
   const exclude = fs.readFileSync(path.join(root, ".git/info/exclude"), "utf8");
   assert.equal(again.ignored, true);
   assert.equal(again.fresh, false);
   assert.equal(exclude.split(/\s+/).filter((line) => line === ".tracker/").length, 1);
   assert.ok(fold(read(tracker)).has("a"));
+  assert.equal(fs.existsSync(path.join(tracker, "inbox.js")), false);
+  assert.equal(fs.existsSync(path.join(tracker, "usage.js")), false);
 });
 
 test("history only grows and the state is its replay", () => {
-  add(tracker, "a", "First", { status: "working" });
-  add(tracker, "b", "Branch", { parent: "a" });
-  change(tracker, "b", { status: "dropped", note: "dead end", agent: "helper", tokens: tokens("1.5k") });
-  change(tracker, "b", { tokens: 500 });
+  add(tracker, "a", "First", { status: "working" }, env);
+  add(tracker, "b", "Branch", { parent: "a" }, env);
+  change(tracker, "b", { status: "dropped", note: "dead end", agent: "helper", tokens: tokens("1.5k") }, env);
+  change(tracker, "b", { tokens: 500 }, env);
   const events = read(tracker);
   const task = fold(events).get("b");
   assert.equal(events.length, 5);
@@ -36,89 +96,89 @@ test("history only grows and the state is its replay", () => {
     [task.status, task.parent, task.title, task.agent, task.tokens],
     ["dropped", "a", "Branch", "helper", 2000],
   );
-  assert.match(fs.readFileSync(path.join(tracker, "events.js"), "utf8"), /"dead end"/);
+  const snapJs = fs.readFileSync(path.join(tracker, "events.js"), "utf8");
+  assert.match(snapJs, /"mode":"snapshot"/);
+  assert.match(snapJs, /"dead end"/);
 });
 
 test("bad ids are refused and leave no rows", () => {
-  add(tracker, "a", "First");
-  assert.throws(() => add(tracker, "a", "Again"));
-  assert.throws(() => add(tracker, "c", "Orphan", { parent: "missing" }));
-  assert.throws(() => change(tracker, "missing", { status: "done" }));
+  add(tracker, "a", "First", {}, env);
+  assert.throws(() => add(tracker, "a", "Again", {}, env));
+  assert.throws(() => add(tracker, "c", "Orphan", { parent: "missing" }, env));
+  assert.throws(() => change(tracker, "missing", { status: "done" }, env));
   assert.equal(read(tracker).length, 2);
 });
 
-test("agent sessions are summed once per reply, split by main and subagent", () => {
+test("agent sessions are summed once per reply using global cache without writing usage.js", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "home-"));
-  const real = fs.realpathSync(root);
-  const project = path.join(home, ".claude", "projects", real.replace(/[^a-zA-Z0-9]/g, "-"));
-  fs.mkdirSync(project, { recursive: true });
-  const reply = (id, side, output) => JSON.stringify({ isSidechain: side, timestamp: new Date().toISOString(),
-    message: { id, model: "claude-x", usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: output } } });
-  fs.writeFileSync(path.join(project, "s1.jsonl"), [reply("m1", false, 1), reply("m1", false, 7), reply("m2", true, 3)].join("\n"));
-  const codex = path.join(home, ".codex", "sessions", ...new Date().toISOString().slice(0, 10).split("-"));
-  fs.mkdirSync(codex, { recursive: true });
-  fs.writeFileSync(path.join(codex, "r1.jsonl"), [
-    JSON.stringify({ type: "session_meta", payload: { cwd: real } }),
-    JSON.stringify({ type: "turn_context", payload: { model: "gpt-x" } }),
-    JSON.stringify({ timestamp: "t", type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 50, cached_input_tokens: 40, output_tokens: 2 } },
-      rate_limits: { primary: { used_percent: 26, window_minutes: 10080 } } } }),
-  ].join("\n"));
-  fs.writeFileSync(path.join(codex, "other.jsonl"), JSON.stringify({ type: "session_meta", payload: { cwd: "/elsewhere" } }));
-  const realTracker = path.join(real, ".tracker");
-  const found = usage(realTracker, read(realTracker), home);
-  const pick = (tool, kind) => found.rows.find((row) => row.tool === tool && row.kind === kind);
-  assert.deepEqual([pick("claude code", "main").input, pick("claude code", "main").cached, pick("claude code", "main").output], [15, 100, 7]);
-  assert.equal(pick("claude code", "subagent").output, 3);
-  assert.deepEqual([pick("codex", "main").input, pick("codex", "main").cached, pick("codex", "main").model], [10, 40, "gpt-x"]);
-  assert.equal(found.rows.length, 3);
-  assert.equal(found.limits[0].used, 26);
+  try {
+    const real = fs.realpathSync(root);
+    const project = path.join(home, ".claude", "projects", real.replace(/[^a-zA-Z0-9]/g, "-"));
+    fs.mkdirSync(project, { recursive: true });
+    const reply = (id, side, output) => JSON.stringify({
+      isSidechain: side,
+      timestamp: new Date().toISOString(),
+      message: { id, model: "claude-x", usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: output } },
+    });
+    fs.writeFileSync(path.join(project, "s1.jsonl"), [reply("m1", false, 1), reply("m1", false, 7), reply("m2", true, 3)].join("\n"));
+    const codex = path.join(home, ".codex", "sessions", ...new Date().toISOString().slice(0, 10).split("-"));
+    fs.mkdirSync(codex, { recursive: true });
+    fs.writeFileSync(path.join(codex, "r1.jsonl"), [
+      JSON.stringify({ type: "session_meta", payload: { cwd: real } }),
+      JSON.stringify({ type: "turn_context", payload: { model: "gpt-x" } }),
+      JSON.stringify({
+        timestamp: "t",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 50, cached_input_tokens: 40, output_tokens: 2 } },
+          rate_limits: { primary: { used_percent: 26, window_minutes: 10080 } },
+        },
+      }),
+    ].join("\n"));
+    fs.writeFileSync(path.join(codex, "other.jsonl"), JSON.stringify({ type: "session_meta", payload: { cwd: "/elsewhere" } }));
+    const realTracker = path.join(real, ".tracker");
+    const found = usage(realTracker, read(realTracker), home, env);
+    const pick = (tool, kind) => found.rows.find((row) => row.tool === tool && row.kind === kind);
+    assert.deepEqual([pick("claude code", "main").input, pick("claude code", "main").cached, pick("claude code", "main").output], [15, 100, 7]);
+    assert.equal(pick("claude code", "subagent").output, 3);
+    assert.deepEqual([pick("codex", "main").input, pick("codex", "main").cached, pick("codex", "main").model], [10, 40, "gpt-x"]);
+    assert.equal(found.rows.length, 3);
+    assert.equal(found.limits[0].used, 26);
+    assert.equal(fs.existsSync(path.join(realTracker, "usage.js")), false);
+    assert.equal(fs.existsSync(path.join(stateRoot, "usage-cache.json")), true);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
-test("a question waits for its answer and ends when the status changes", () => {
-  add(tracker, "a", "First", { status: "working" });
-  add(tracker, "b", "Second");
-  ask(tracker, "a", "Which way?", ["left", "right"]);
-  ask(tracker, "b", "Anything else?");
+test("a question waits for its answer, queues for exact-once drain, and clears on status change", () => {
+  add(tracker, "a", "First", { status: "working" }, env);
+  add(tracker, "b", "Second", {}, env);
+  ask(tracker, "a", "Which way?", ["left", "right"], {}, env);
+  ask(tracker, "b", "Anything else?", [], {}, env);
   assert.deepEqual(asking(fold(read(tracker))).map((task) => task.id), ["a", "b"]);
-  assert.throws(() => answer(tracker, [{ id: "a", choice: "up" }]));
-  assert.throws(() => answer(tracker, [{ id: "b", text: " " }]));
-  assert.throws(() => answer(tracker, [{ id: "a", choice: "left" }, { id: "missing", text: "x" }]));
+  assert.throws(() => answer(tracker, [{ id: "a", choice: "up" }], env));
+  assert.throws(() => answer(tracker, [{ id: "b", text: " " }], env));
+  assert.throws(() => answer(tracker, [{ id: "a", choice: "left" }, { id: "missing", text: "x" }], env));
   const before = read(tracker).length;
-  assert.deepEqual(answer(tracker, [{ id: "a", choice: "left", text: "slowly" }]), ["a: Which way? -> left; slowly"]);
+  assert.deepEqual(answer(tracker, [{ id: "a", choice: "left", text: "slowly" }], env), ["a: Which way? -> left; slowly"]);
   assert.equal(read(tracker).length, before + 1);
+  assert.equal(pending(tracker).length, 1);
+  assert.deepEqual(drain(tracker, { env }), ["a: Which way? -> left; slowly"]);
+  assert.deepEqual(drain(tracker, { env }), []);
+  assert.equal(pending(tracker).length, 0);
   let task = fold(read(tracker)).get("a");
   assert.deepEqual([task.status, task.answer], ["waiting", { choice: "left", text: "slowly" }]);
   assert.deepEqual(asking(fold(read(tracker))).map((each) => each.id), ["b"]);
-  assert.throws(() => answer(tracker, [{ id: "a", choice: "right" }]));
-  change(tracker, "a", { status: "working" });
+  assert.throws(() => answer(tracker, [{ id: "a", choice: "right" }], env));
+  change(tracker, "a", { status: "working" }, env);
   task = fold(read(tracker)).get("a");
   assert.deepEqual([task.ask, task.answer], [undefined, undefined]);
 });
 
-test("the inbox takes one post with the right token, prints the answers and exits", async () => {
-  add(tracker, "a", "First");
-  ask(tracker, "a", "Ship it?", ["yes", "no"]);
-  const child = spawn(process.execPath, [new URL("./track.mjs", import.meta.url).pathname, "inbox"], { cwd: root });
-  let out = "";
-  child.stdout.on("data", (chunk) => { out += chunk; });
-  const exited = new Promise((resolve) => child.on("exit", resolve));
-  const file = path.join(tracker, "inbox.js");
-  for (let tries = 0; !fs.existsSync(file) && tries < 100; tries++) await new Promise((wait) => setTimeout(wait, 50));
-  const { port, token } = JSON.parse(fs.readFileSync(file, "utf8").replace(/^[^=]*=\s*/, "").replace(/;\s*$/, ""));
-  const post = (body) => fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
-  const wrong = await post({ token: "nope", answers: [{ id: "a", choice: "yes" }] });
-  assert.equal(wrong.status, 403);
-  assert.equal(wrong.headers.get("access-control-allow-origin"), "*");
-  assert.equal((await post({ token, answers: [{ id: "a", choice: "maybe" }] })).status, 400);
-  assert.equal((await post({ token, answers: [{ id: "a", choice: "yes", text: "today" }] })).status, 200);
-  assert.equal(await exited, 0);
-  assert.equal(out, "a: Ship it? -> yes; today\n");
-  assert.equal(fs.existsSync(file), false);
-  assert.deepEqual(fold(read(tracker)).get("a").answer, { choice: "yes", text: "today" });
-});
-
 test("the inbox refuses to wait when nothing is asked", () => {
-  assert.throws(() => execFileSync(process.execPath, [new URL("./track.mjs", import.meta.url).pathname, "inbox"], { cwd: root, stdio: "pipe" }));
+  assert.throws(() => execFileSync(process.execPath, [TRACK_BIN, "inbox"], { cwd: root, env, stdio: "pipe" }));
 });
 
 test("harness detection infers the editor skin and persists it into events.js", () => {
@@ -129,12 +189,15 @@ test("harness detection infers the editor skin and persists it into events.js", 
   assert.equal(detectHarness({ CODEX_THREAD_ID: "t1" }), "codex");
   assert.equal(detectHarness({}), null);
   const t3Root = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-t3-"));
-  const { tracker: t3Tracker } = init(t3Root, "t3demo", { T3CODE_THREAD_ID: "th-1" });
-  const js = fs.readFileSync(path.join(t3Tracker, "events.js"), "utf8");
-  assert.match(js, /"harness":"t3-code"/);
-  // Subsequent publish without harness env vars keeps the previously detected harness.
-  init(t3Root, "t3demo", {});
-  assert.match(fs.readFileSync(path.join(t3Tracker, "events.js"), "utf8"), /"harness":"t3-code"/);
+  try {
+    const { tracker: t3Tracker } = init(t3Root, "t3demo", { ...env, T3CODE_THREAD_ID: "th-1" });
+    const js = fs.readFileSync(path.join(t3Tracker, "events.js"), "utf8");
+    assert.match(js, /"harness":"t3-code"/);
+    init(t3Root, "t3demo", { WORK_TRACKER_STATE_DIR: stateRoot, WORK_TRACKER_NO_HUB: "1" });
+    assert.match(fs.readFileSync(path.join(t3Tracker, "events.js"), "utf8"), /"harness":"t3-code"/);
+  } finally {
+    fs.rmSync(t3Root, { recursive: true, force: true });
+  }
 });
 
 test("visual captures stage into .tracker/media and fold onto tasks", () => {
@@ -144,7 +207,7 @@ test("visual captures stage into .tracker/media and fold onto tasks", () => {
   assert.match(rel, /^media\/[a-f0-9]{8}-proof\.svg$/);
   assert.equal(fs.existsSync(path.join(tracker, rel)), true);
   assert.equal(stageMedia(tracker, rel, root), rel);
-  add(tracker, "ui", "UI check", { status: "working", img: sample, caption: "390px view" });
+  add(tracker, "ui", "UI check", { status: "working", img: sample, caption: "390px view" }, env);
   const task = fold(read(tracker)).get("ui");
   assert.equal(task.img, rel);
   assert.equal(task.caption, "390px view");
@@ -154,146 +217,327 @@ test("visual captures stage into .tracker/media and fold onto tasks", () => {
   assert.throws(() => stageMedia(tracker, txt, root));
 });
 
-test("tracker page script parses cleanly", () => {
-  const html = fs.readFileSync(new URL("../assets/index.html", import.meta.url), "utf8");
-  const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1];
-  assert.ok(script, "expected inline script");
-  new Function(script);
-});
-
 test("snoozed tasks stay hidden from asking until their wake date passes", () => {
-  add(tracker, "pkg", "Wait for delivery", { status: "waiting", until: "2099-05-10", blocker: "delivery" });
-  ask(tracker, "pkg", "Did it arrive?", ["Yes", "Not yet"], { until: "2099-05-10", blocker: "delivery" });
+  add(tracker, "pkg", "Wait for delivery", { status: "waiting", until: "2099-05-10", blocker: "delivery" }, env);
+  ask(tracker, "pkg", "Did it arrive?", ["Yes", "Not yet"], { until: "2099-05-10", blocker: "delivery" }, env);
   const before = wakeAt("2099-05-09T12:00:00");
   const after = wakeAt("2099-05-10T00:00:01");
   let tasks = fold(read(tracker));
   assert.equal(isSnoozed(tasks.get("pkg"), before), true);
   assert.equal(isBlocked(tasks.get("pkg"), tasks, before), true);
   assert.deepEqual(asking(tasks, before), []);
-  // Once the wake date arrives, both the date gate and paired blocker clear automatically.
   assert.equal(isSnoozed(tasks.get("pkg"), after), false);
   assert.equal(isBlocked(tasks.get("pkg"), tasks, after), false);
   assert.deepEqual(asking(tasks, after).map((t) => t.id), ["pkg"]);
-  change(tracker, "pkg", { until: "clear", blocker: "clear" });
+  change(tracker, "pkg", { until: "clear", blocker: "clear" }, env);
   tasks = fold(read(tracker));
   assert.equal(tasks.get("pkg").until, undefined);
   assert.equal(tasks.get("pkg").blocker, undefined);
   assert.equal(asking(tasks, before).length, 1);
-  change(tracker, "pkg", { status: "working" });
+  change(tracker, "pkg", { status: "working" }, env);
   assert.equal(fold(read(tracker)).get("pkg").until, undefined);
   assert.throws(() => parseUntil("not-a-date"));
 });
 
 test("dependency gates unlock automatically once prerequisite tasks are done", () => {
-  add(tracker, "build", "Build core", { status: "working" });
-  add(tracker, "deploy", "Deploy build", { status: "waiting", after: "build" });
-  ask(tracker, "deploy", "Ready to deploy?", ["Yes", "Hold"], { after: "build" });
+  add(tracker, "build", "Build core", { status: "working" }, env);
+  add(tracker, "deploy", "Deploy build", { status: "waiting", after: "build" }, env);
+  ask(tracker, "deploy", "Ready to deploy?", ["Yes", "Hold"], { after: "build" }, env);
   let tasks = fold(read(tracker));
   assert.equal(isBlocked(tasks.get("deploy"), tasks), true);
   assert.deepEqual(blockers(tasks.get("deploy"), tasks), [{ kind: "after", ids: ["build"] }]);
   assert.deepEqual(asking(tasks), []);
-  change(tracker, "build", { status: "done" });
+  change(tracker, "build", { status: "done" }, env);
   tasks = fold(read(tracker));
   assert.equal(isBlocked(tasks.get("deploy"), tasks), false);
   assert.deepEqual(asking(tasks).map((t) => t.id), ["deploy"]);
-  assert.throws(() => add(tracker, "bad", "Bad dep", { after: "missing" }));
+  assert.throws(() => add(tracker, "bad", "Bad dep", { after: "missing" }, env));
 });
 
 test("project about and wishlist ideas stay separate until promoted or pruned", () => {
-  about(tracker, "Local thermal printing toolkit.");
+  about(tracker, "Local thermal printing toolkit.", env);
   assert.match(fs.readFileSync(path.join(tracker, "events.js"), "utf8"), /"about":"Local thermal printing toolkit\."/);
-  wish(tracker, "infill", "Honeycomb infill for 3D pen", { tag: "blueprint", desc: "Fill flat pieces with a grid.", model: "gemini-4-neon" });
-  wish(tracker, "voice", "Voice command print", { tag: "wild" });
+  wish(tracker, "infill", "Honeycomb infill for 3D pen", { tag: "blueprint", desc: "Fill flat pieces with a grid.", model: "gemini-4-neon" }, env);
+  wish(tracker, "voice", "Voice command print", { tag: "wild" }, env);
   let tasks = fold(read(tracker));
   assert.equal(tasks.get("infill").kind, "wish");
   assert.equal(tasks.get("infill").status, "idea");
   assert.match(show(tracker), /Wishlist:/);
   assert.match(show(tracker), /✦ infill: Honeycomb infill for 3D pen \[blueprint\]/);
-  prune(tracker, "voice", { note: "too noisy" });
+  prune(tracker, "voice", { note: "too noisy" }, env);
   assert.equal(fold(read(tracker)).get("voice").status, "pruned");
-  promote(tracker, "infill", { status: "next", note: "picked for next sprint" });
+  promote(tracker, "infill", { status: "next", note: "picked for next sprint" }, env);
   tasks = fold(read(tracker));
   assert.equal(tasks.get("infill").kind, "task");
   assert.equal(tasks.get("infill").status, "next");
   assert.equal(tasks.get("infill").desc, "Fill flat pieces with a grid.");
-  assert.throws(() => promote(tracker, "infill"));
-  assert.throws(() => prune(tracker, "infill"));
+  assert.throws(() => promote(tracker, "infill", {}, env));
+  assert.throws(() => prune(tracker, "infill", {}, env));
 });
 
-test("watch accepts one-click steering actions even with zero open questions", async () => {
-  add(tracker, "job", "Long task", { status: "working" });
-  wish(tracker, "spark", "Cool future idea", { tag: "ux" });
-  const child = spawn(process.execPath, [new URL("./track.mjs", import.meta.url).pathname, "watch"], { cwd: root });
-  let out = "";
-  child.stdout.on("data", (chunk) => { out += chunk; });
-  const exited = new Promise((resolve) => child.on("exit", resolve));
-  const file = path.join(tracker, "inbox.js");
-  for (let tries = 0; !fs.existsSync(file) && tries < 100; tries++) await new Promise((wait) => setTimeout(wait, 50));
-  const { port, token, actions } = JSON.parse(fs.readFileSync(file, "utf8").replace(/^[^=]*=\s*/, "").replace(/;\s*$/, ""));
-  assert.equal(actions, true);
-  const post = (body) => fetch(`http://127.0.0.1:${port}/`, { method: "POST", body: JSON.stringify(body) });
-  assert.equal((await post({ token: "wrong", action: { type: "pause", id: "job" } })).status, 403);
-  assert.equal((await post({ token, action: { type: "nudge", id: "job", text: "   " } })).status, 400);
-  assert.equal((await post({ token, action: { type: "promote", id: "spark" } })).status, 200);
-  assert.equal(await exited, 0);
-  assert.equal(out, "action promote spark: Cool future idea -> next\n");
-  assert.equal(fs.existsSync(file), false);
-  const tasks = fold(read(tracker));
-  assert.equal(tasks.get("spark").kind, "task");
-  assert.equal(tasks.get("spark").status, "next");
-  assert.deepEqual(applyAction(tracker, { type: "pause", id: "job" }), ["action pause job: Long task"]);
-  assert.equal(fold(read(tracker)).get("job").status, "paused");
-  assert.deepEqual(applyAction(tracker, { type: "snooze", id: "job", until: "2099-05-10" }), ["action snooze job: Long task -> until 2099-05-10"]);
-  assert.deepEqual(applyAction(tracker, { type: "wake", id: "job" }), ["action wake job: Long task"]);
-  assert.deepEqual(applyAction(tracker, { type: "nudge", id: "job", text: "check mobile" }), ["action steer job: Long task -> check mobile"]);
-  assert.equal(fold(read(tracker)).get("job").note, "Owner: check mobile");
+test("git worktrees share the main checkout tracker and global repo slug", () => {
+  const wtDir = path.join(os.tmpdir(), `tracker-wt-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`);
+  try {
+    execFileSync("git", ["-C", root, "config", "user.email", "test@example.com"]);
+    execFileSync("git", ["-C", root, "config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(root, "README.md"), "hello\n");
+    execFileSync("git", ["-C", root, "add", "README.md"]);
+    execFileSync("git", ["-C", root, "commit", "-q", "-m", "init"]);
+    execFileSync("git", ["-C", root, "worktree", "add", "-q", "-b", "feat", wtDir]);
+    const foundFromWorktree = find(wtDir);
+    assert.equal(fs.realpathSync(foundFromWorktree), fs.realpathSync(tracker));
+    const regMain = registerRepo(tracker, "demo", env);
+    const regWt = registerRepo(foundFromWorktree, "demo", env);
+    assert.equal(regMain.slug, regWt.slug);
+  } finally {
+    try { execFileSync("git", ["-C", root, "worktree", "remove", "--force", wtDir]); } catch {}
+    fs.rmSync(wtDir, { recursive: true, force: true });
+  }
 });
 
-test("multiple listeners coexist per thread, answer health checks, and prune dead PIDs", async () => {
-  add(tracker, "t1", "Task one", { status: "working" });
-  add(tracker, "t2", "Task two", { status: "working" });
-  const script = new URL("./track.mjs", import.meta.url).pathname;
-  const start = (thread) => spawn(process.execPath, [script, "watch"], { cwd: root, env: { ...process.env, T3CODE_THREAD_ID: thread } });
-  const a = start("thread-a");
-  const b = start("thread-b");
-  let outA = "", outB = "";
-  a.stdout.on("data", (chunk) => { outA += chunk; });
-  b.stdout.on("data", (chunk) => { outB += chunk; });
-  const exitA = new Promise((resolve) => a.on("exit", resolve));
-  const exitB = new Promise((resolve) => b.on("exit", resolve));
-  const file = path.join(tracker, "inbox.js");
-  const readList = () => {
-    if (!fs.existsSync(file)) return [];
-    const raw = fs.readFileSync(file, "utf8").replace(/^[^=]*=\s*/, "").replace(/;\s*$/, "");
-    return JSON.parse(raw).listeners ?? [];
+test("incremental RepoCache and lean snapshots stay fast and small at 5,000 events", () => {
+  const file = path.join(tracker, "events.jsonl");
+  const lines = [];
+  for (let i = 0; i < 20; i++) {
+    lines.push(JSON.stringify({ ts: "2026-12-06T10:00:00Z", id: `t-${i}`, title: `Task ${i}`, kind: "task", status: "working" }));
+  }
+  for (let i = 0; i < 4980; i++) {
+    const id = `t-${i % 20}`;
+    lines.push(JSON.stringify({ ts: "2026-12-06T10:05:00Z", id, note: `Step update number ${i} with progress details`, progress: i % 100 }));
+  }
+  fs.appendFileSync(file, `${lines.join("\n")}\n`);
+  const rawBytes = fs.statSync(file).size;
+  assert.ok(rawBytes > 400_000, `expected >400KB raw JSONL, got ${rawBytes}`);
+
+  const cache = new RepoCache(tracker, { maxHistory: 100, maxTaskLog: 30 });
+  const t0 = performance.now();
+  const initialCount = cache.sync();
+  const initialMs = performance.now() - t0;
+  assert.equal(initialCount, 5001);
+  assert.ok(initialMs < 500, `initial 5000-event sync took ${initialMs.toFixed(1)}ms`);
+
+  // Incremental delta sync of 1 appended line must read only appended bytes in <15ms.
+  fs.appendFileSync(file, `${JSON.stringify({ ts: "2026-12-06T11:00:00Z", id: "t-0", note: "Fresh delta note" })}\n`);
+  const t1 = performance.now();
+  const deltaCount = cache.sync();
+  const deltaMs = performance.now() - t1;
+  assert.equal(deltaCount, 1);
+  assert.ok(deltaMs < 15, `incremental sync took ${deltaMs.toFixed(2)}ms (expected <15ms)`);
+
+  const snap = cache.snapshot({ slug: "demo" });
+  assert.equal(snap.totalEvents, 5002);
+  assert.equal(snap.recentEvents.length, 100);
+  assert.equal(snap.historyHasMore, true);
+  assert.equal(snap.historyStart, 4902);
+  assert.equal(snap.items.length, 20);
+  assert.ok(snap.items.every((item) => item.log.length <= 30));
+  assert.ok(JSON.stringify(snap).length < rawBytes / 4, "snapshot must be much leaner than raw JSONL");
+
+  // Offline events.js must also stay bounded and lean after a CLI mutation.
+  change(tracker, "t-0", { note: "CLI lean check" }, env);
+  const offlineBytes = fs.statSync(path.join(tracker, "events.js")).size;
+  assert.ok(offlineBytes < 65_000, `offline events.js bloated to ${offlineBytes} bytes`);
+
+  // On-demand pagination fetches older pages cleanly.
+  const page = readEventsPage(tracker, { before: snap.historyStart, limit: 50 });
+  assert.equal(page.events.length, 50);
+  assert.equal(page.start, 4852);
+  assert.equal(page.end, 4902);
+  assert.equal(page.hasMore, true);
+});
+
+test("2-repo hub acceptance pilot: clicks while idle survive hub restart, drain exact-once, watch survives restart", async () => {
+  const repoB = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-b-"));
+  const hubEnv = {
+    ...CLEAN_ENV,
+    HOME: stateRoot,
+    WORK_TRACKER_STATE_DIR: stateRoot,
+    WORK_TRACKER_PORT: "0",
+    WORK_TRACKER_IDLE_MS: "30000",
   };
-  for (let i = 0; readList().length < 2 && i < 100; i++) await new Promise((wait) => setTimeout(wait, 50));
-  const both = readList();
-  assert.equal(both.length, 2);
-  const entryA = both.find((e) => e.thread === "thread-a");
-  const entryB = both.find((e) => e.thread === "thread-b");
-  assert.ok(entryA && entryB);
-  const healthA = await fetch(`http://127.0.0.1:${entryA.port}/`);
-  assert.equal(healthA.status, 200);
-  assert.equal((await healthA.json()).thread, "thread-a");
-  // Trigger only thread-a; thread-b must stay registered and alive.
-  const resA = await fetch(`http://127.0.0.1:${entryA.port}/`, {
-    method: "POST", body: JSON.stringify({ token: entryA.token, action: { type: "pause", id: "t1" } }),
+  try {
+    execFileSync("git", ["init", "-q", repoB]);
+    const regA = init(root, "Repo Alpha", hubEnv);
+    const regB = init(repoB, "Repo Beta", hubEnv);
+    add(regA.tracker, "a1", "Alpha work", { status: "working" }, hubEnv);
+    add(regB.tracker, "b1", "Beta decision", { status: "working", thread: "thread-b" }, hubEnv);
+    ask(regB.tracker, "b1", "Ship Beta?", ["Yes", "Hold"], {}, hubEnv);
+    add(regB.tracker, "b2", "Beta background", { status: "working", thread: "thread-b2" }, hubEnv);
+
+    // 1. Start lazy hub and verify both repos appear + local security rules hold.
+    const hub1 = await ensureHub(hubEnv);
+    assert.ok(hub1?.port && hub1?.token);
+
+    // Root HTML must NEVER emit CORS headers (prevents external sites reading injected token).
+    const htmlRes = await fetch(`http://127.0.0.1:${hub1.port}/`, { headers: { Origin: "https://evil.example" } });
+    assert.equal(htmlRes.status, 200);
+    assert.equal(htmlRes.headers.get("access-control-allow-origin"), null);
+
+    // API rejects bad token and omits CORS for external origins, allows file:// (Origin: null) with valid token.
+    const badRes = await fetch(`http://127.0.0.1:${hub1.port}/api/repos`, { headers: { Origin: "https://evil.example" } });
+    assert.equal(badRes.status, 403);
+    assert.equal(badRes.headers.get("access-control-allow-origin"), null);
+
+    const listRes = await fetch(`http://127.0.0.1:${hub1.port}/api/repos`, {
+      headers: { Origin: "null", "X-Tracker-Token": hub1.token },
+    });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.headers.get("access-control-allow-origin"), "*");
+    const listBody = await listRes.json();
+    assert.equal(listBody.repos.length, 2);
+    const summaryB = listBody.repos.find((r) => r.slug === regB.slug);
+    assert.equal(summaryB.waiting, 1);
+
+    // 2. Click an answer AND a steering action on Repo B while ALL agents are idle.
+    const postAction = (hub, slug, payload) => fetch(`http://127.0.0.1:${hub.port}/api/repo/${encodeURIComponent(slug)}/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Tracker-Token": hub.token },
+      body: JSON.stringify(payload),
+    });
+    assert.equal((await postAction(hub1, regB.slug, { answers: [{ id: "b1", choice: "Yes", text: "now" }] })).status, 200);
+    assert.equal((await postAction(hub1, regB.slug, { action: { type: "pause", id: "b2" } })).status, 200);
+
+    // 3. Stop and restart the hub completely; queued clicks must survive intact!
+    assert.equal(await stopHub(hubEnv), true);
+    const hub2 = await ensureHub(hubEnv);
+    assert.ok(hub2 && hub2.pid !== hub1.pid);
+
+    const snapBeforeDrain = await (await fetch(`http://127.0.0.1:${hub2.port}/api/repo/${encodeURIComponent(regB.slug)}`, {
+      headers: { "X-Tracker-Token": hub2.token },
+    })).json();
+    assert.equal(snapBeforeDrain.pending.length, 2);
+
+    // 4. Drain exact-once per thread: thread-b only gets b1, thread-b2 only gets b2, second drain returns [].
+    assert.deepEqual(drain(regB.tracker, { thread: "thread-b", env: hubEnv }), ["b1: Ship Beta? -> Yes; now"]);
+    assert.deepEqual(drain(regB.tracker, { thread: "thread-b", env: hubEnv }), []);
+    assert.deepEqual(drain(regB.tracker, { thread: "thread-b2", env: hubEnv }), ["action pause b2: Beta background"]);
+    assert.deepEqual(drain(regB.tracker, { all: true, env: hubEnv }), []);
+
+    const snapAfterDrain = await (await fetch(`http://127.0.0.1:${hub2.port}/api/repo/${encodeURIComponent(regB.slug)}`, {
+      headers: { "X-Tracker-Token": hub2.token },
+    })).json();
+    assert.equal(snapAfterDrain.pending.length, 0);
+
+    // 5. Two parallel `watch` processes survive a hub restart and route clicks per thread without collision.
+    const watchA = spawn(process.execPath, [TRACK_BIN, "watch"], { cwd: repoB, env: { ...hubEnv, T3CODE_THREAD_ID: "thread-b" } });
+    const watchB = spawn(process.execPath, [TRACK_BIN, "watch"], { cwd: repoB, env: { ...hubEnv, T3CODE_THREAD_ID: "thread-b2" } });
+    let outA = "", outB = "";
+    watchA.stdout.on("data", (c) => { outA += c; });
+    watchB.stdout.on("data", (c) => { outB += c; });
+    const exitA = new Promise((r) => watchA.on("exit", r));
+    const exitB = new Promise((r) => watchB.on("exit", r));
+    await new Promise((r) => setTimeout(r, 250));
+
+    // Restart the hub RIGHT IN THE MIDDLE of both active watches!
+    await stopHub(hubEnv);
+    const hub3 = await ensureHub(hubEnv);
+    assert.ok(hub3 && hub3.pid !== hub2.pid);
+
+    // Click b1 (thread-b) -> only watchA wakes; watchB stays alive!
+    assert.equal((await postAction(hub3, regB.slug, { action: { type: "nudge", id: "b1", text: "check edge case" } })).status, 200);
+    assert.equal(await exitA, 0);
+    assert.equal(outA, "action steer b1: Beta decision -> check edge case\n");
+    assert.equal(watchB.exitCode, null);
+
+    // Click b2 (thread-b2) -> watchB wakes and exits cleanly!
+    assert.equal((await postAction(hub3, regB.slug, { action: { type: "resume", id: "b2" } })).status, 200);
+    assert.equal(await exitB, 0);
+    assert.equal(outB, "action resume b2: Beta background\n");
+  } finally {
+    await stopHub(hubEnv).catch(() => {});
+    fs.rmSync(repoB, { recursive: true, force: true });
+  }
+});
+
+test("hub shuts itself down cleanly when idle with zero open tabs", async () => {
+  const idleEnv = {
+    ...CLEAN_ENV,
+    WORK_TRACKER_STATE_DIR: stateRoot,
+    WORK_TRACKER_PORT: "0",
+    WORK_TRACKER_IDLE_MS: "250",
+  };
+  const hub = await ensureHub(idleEnv);
+  assert.ok(hub?.pid);
+  let dead = false;
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    try { process.kill(hub.pid, 0); } catch { dead = true; break; }
+  }
+  assert.equal(dead, true, "hub should auto-shutdown when idle");
+  assert.equal(fs.existsSync(serverFile(idleEnv)), false);
+});
+
+test("global hook no-ops outside tracked repos, drains exact-once inside, and hooks install preserves existing settings", () => {
+  const settingsFile = path.join(stateRoot, "claude-settings.json");
+  fs.writeFileSync(settingsFile, JSON.stringify({ theme: "dark", hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo hi" }] }] } }));
+  const hEnv = { ...env, WORK_TRACKER_CLAUDE_SETTINGS: settingsFile };
+
+  assert.equal(hooksStatus(hEnv).installed, false);
+  assert.equal(installHooks(hEnv).installed, true);
+  // Idempotent reinstall should not duplicate.
+  installHooks(hEnv);
+  const installed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+  assert.equal(installed.theme, "dark");
+  assert.equal(installed.hooks.UserPromptSubmit.length, 2);
+  assert.equal(installed.hooks.PostToolUse.length, 1);
+
+  assert.equal(uninstallHooks(hEnv).installed, false);
+  const afterRemove = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+  assert.equal(afterRemove.hooks.UserPromptSubmit.length, 1);
+  assert.equal(afterRemove.hooks.PostToolUse, undefined);
+
+  // Untracked dir -> silent exit 0.
+  const untracked = fs.mkdtempSync(path.join(os.tmpdir(), "untracked-"));
+  try {
+    const outNone = execFileSync(process.execPath, [HOOK_BIN], {
+      cwd: untracked,
+      env,
+      input: JSON.stringify({ cwd: untracked, session_id: "s1" }),
+      encoding: "utf8",
+    });
+    assert.equal(outNone, "");
+  } finally {
+    fs.rmSync(untracked, { recursive: true, force: true });
+  }
+
+  // Tracked dir with queued action -> hook outputs it and acks exact-once.
+  add(tracker, "h1", "Hooked task", { status: "working", thread: "s1" }, env);
+  applyAction(tracker, { type: "pause", id: "h1" }, env);
+  const outFirst = execFileSync(process.execPath, [HOOK_BIN], {
+    cwd: root,
+    env,
+    input: JSON.stringify({ cwd: root, session_id: "s1", tool_name: "Bash" }),
+    encoding: "utf8",
   });
-  assert.equal(resA.status, 200);
-  assert.equal(await exitA, 0);
-  assert.match(outA, /action pause t1/);
-  assert.deepEqual(readList().map((e) => e.thread), ["thread-b"]);
-  // Now trigger thread-b; inbox.js should disappear cleanly.
-  const resB = await fetch(`http://127.0.0.1:${entryB.port}/`, {
-    method: "POST", body: JSON.stringify({ token: entryB.token, action: { type: "pause", id: "t2" } }),
+  assert.match(outFirst, /Tracker updates from owner:/);
+  assert.match(outFirst, /action pause h1: Hooked task/);
+  const outSecond = execFileSync(process.execPath, [HOOK_BIN], {
+    cwd: root,
+    env,
+    input: JSON.stringify({ cwd: root, session_id: "s1" }),
+    encoding: "utf8",
   });
-  assert.equal(resB.status, 200);
-  assert.equal(await exitB, 0);
-  assert.match(outB, /action pause t2/);
-  assert.equal(fs.existsSync(file), false);
-  // Dead PID entry gets pruned cleanly.
-  fs.writeFileSync(file, `window.TRACKER_INBOX = ${JSON.stringify({ port: 9, token: "ghost", listeners: [{ port: 9, token: "ghost", pid: 999999 }] })};\n`);
-  assert.deepEqual(pruneInboxes(tracker), []);
-  assert.equal(fs.existsSync(file), false);
+  assert.equal(outSecond, "");
+});
+
+test("tracker page script parses cleanly and all skill files contain zero em dashes", () => {
+  const skillDir = path.resolve(path.dirname(TRACK_BIN), "..");
+  const html = fs.readFileSync(path.join(skillDir, "assets", "index.html"), "utf8");
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1];
+  assert.ok(script, "expected inline script");
+  new Function(script);
+
+  const files = [
+    path.join(skillDir, "SKILL.md"),
+    path.join(skillDir, "assets", "index.html"),
+    path.join(skillDir, "scripts", "store.mjs"),
+    path.join(skillDir, "scripts", "hub.mjs"),
+    path.join(skillDir, "scripts", "track.mjs"),
+    path.join(skillDir, "scripts", "hook.mjs"),
+    path.join(skillDir, "scripts", "usage.mjs"),
+  ];
+  for (const file of files) {
+    const text = fs.readFileSync(file, "utf8");
+    assert.equal(text.includes("\u2014"), false, `found em dash in ${path.basename(file)}`);
+  }
 });

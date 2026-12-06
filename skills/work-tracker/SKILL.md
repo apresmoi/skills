@@ -9,28 +9,40 @@ A project with a `.tracker/` folder is a tracked project. Record every change
 of work there as it happens. The user watches the page instead of asking for status.
 
 ```
-track.mjs --append-->  .tracker/events.jsonl   (the history, only ever grows)
-                 \-->  .tracker/events.js      (same rows, rebuilt for the page)
-                       .tracker/index.html     (reloads events.js every 3 s)
-                       .tracker/icons/         (provider logos for the page)
-                       .tracker/media/         (optional visual captures attached to tasks)
-                       .tracker/inbox.js       (only while `inbox` waits for answers)
+Global CLI & Hub (~/.agents/skills/work-tracker/scripts/)
+  track.mjs  --append-->  <repo>/.tracker/events.jsonl  (append-only truth)
+  hub.mjs    --watch--->  serves live folded snapshots + SSE + multi-repo overview
+  hook.mjs   --drain--->  delivers queued clicks exact-once on next agent turn
+
+Global machine state (~/.local/state/work-tracker/)
+  repos.json              registered tracked repos (resolved via git common dir)
+  server.json             live hub port, PID, version, and local auth token
+  usage-cache.json        shared token-usage parse cache across repos
+
+Per-repo folder (<repo>/.tracker/, git-excluded)
+  events.jsonl            append-only event log (includes durable owner clicks & acks)
+  media/                  optional visual captures attached to tasks
+  index.html + icons/     fallback local page (auto-upgrades to live hub when running)
+  events.js               lean bounded offline snapshot (never dumps full raw history)
 ```
 
 `T` below means `node ~/.agents/skills/work-tracker/scripts/track.mjs` (or `~/.claude/skills/work-tracker/scripts/track.mjs`).
-Run it from anywhere inside the project.
+Run it from anywhere inside the project (sibling git worktrees resolve automatically to the main repo's `.tracker/`).
 
-## Start a tracker
+## Start a tracker & live hub
 
 ```bash
 T init --name "My project" --about "One-line summary of what this project is"
 T about "Updated project summary"    # sets or updates the subtitle shown under the project name
-open .tracker/index.html             # plain file, no server
+T serve                              # wakes the shared local hub and prints repo + All-Repos URLs
+open .tracker/index.html             # also works offline and auto-connects to the hub when live
 ```
 
-`init` on an existing tracker only refreshes the page and keeps the history.
+`init` on an existing tracker refreshes the page, registers the repo in the global hub, and keeps all history.
 The folder is ignored through `.git/info/exclude`, so it never reaches a commit
 and the shared `.gitignore` stays untouched.
+
+The local hub (`hub.mjs`) starts automatically on demand on `127.0.0.1`, streams live SSE updates, and shuts itself down cleanly after 30 minutes idle with no open browser tabs.
 
 ## Record work
 
@@ -72,22 +84,20 @@ T prune old-spark --note "too niche for now"                           # hides i
 `T budget claude 300M` sets a provider's token budget, so the page can show the
 percent of that subscription used. Without a budget it shows each provider's share of the spend.
 
-## Ask the owner
+## Ask, steer, and receive clicks durably
 
 ```bash
 T ask data "Keep the old files?" --options "keep|delete|archive"   # sets the task waiting
 T ask name "What should we call it?"                                # no options: free text only
-T inbox                                                             # waits for answers, prints them, exits
-T watch                                                             # waits for answers OR one-click steering actions (pause, snooze, promote, prune, steer)
+T drain                                                             # claims and prints any queued clicks exact-once
+T inbox                                                             # waits for answers from the page, prints them, exits
+T watch                                                             # waits for answers or steering clicks, prints, exits
+T hooks status                                                      # check optional global Claude Code lifecycle hook
 ```
 
-The page shows the questions one at a time in the waiting box (`3 of 11`, prev and next, arrow keys,
-1-9 to pick), each with its options and a box for detail. Picking an option moves to the next unanswered one.
-Once every question has an answer they are sent at once; before that, `send answers (n)` sends the ones so far.
-A send records an `answer` row per task
-and `inbox` prints one line each (`data: Keep the old files? -> archive; only the 2024 ones`), then exits.
-`inbox` listens on 127.0.0.1 only and needs the token it writes to `inbox.js`, so other web pages cannot post.
-An answered task shows as answered, waiting on the agent, until its status changes.
+Clicks on the page (answers, Pause, Resume, Snooze +1d, Wake now, Promote, Prune, Steer) always succeed while the local hub is up, even if all agents are idle: the hub appends a durable queued event with an `actionId` to `.tracker/events.jsonl` and marks the item `queued for agent`.
+
+`T watch` and `T inbox` tail `.tracker/events.jsonl` directly instead of holding fragile per-agent ports, so parallel agents never collide and connections survive hub restarts cleanly. When the agent wakes (or via `T drain` / the optional global hook `T hooks install`), each queued item is acknowledged exact-once and the `queued for agent` badge clears.
 
 Time is measured for you: from the first `working` to the status that ends it.
 
@@ -104,11 +114,7 @@ Time is measured for you: from the first `working` to the status that ends it.
 
 ## Agent tokens are counted for you
 
-Every recorded event also recounts what coding agents spent in this project since the
-tracker started, read from their own session logs on this machine (Claude Code and Codex).
-Only counts are copied into `.tracker/usage.js`; prompts and replies are never read out.
-`T usage` recounts on demand. Use `--tokens` only for work those logs cannot see,
-such as API calls, remote jobs or other tools.
+The local hub scans coding agent session logs (Claude Code and Codex) on demand using a shared incremental cache (`~/.local/state/work-tracker/usage-cache.json`). Only counts are read; prompts and replies never leave the session logs. `T usage` recounts on demand. Use `--tokens` only for work those logs cannot see, such as API calls, remote jobs or other tools.
 
 ## Rules
 
@@ -124,29 +130,15 @@ such as API calls, remote jobs or other tools.
 - Every `T ask` gets a `--desc` the owner can decide from with no other context: what it is, what each
   option changes, and your pick with its reason, in plain words. The page shows it under the question.
 - When you spot a good future idea while working, log it with `T wish` instead of sidetracking active work.
-- When a task waits on the owner with a question, keep `T inbox` running as a background command.
-  Its exit brings the answers. Act on them, change the task's status, and start it again while questions remain.
+- Check `T drain` at the start of a turn if no lifecycle hook is installed, and keep `T inbox` or `T watch` running in the background while waiting on owner answers.
 
 ## What the page shows
 
-- Matches the surrounding harness palette automatically (T3 Code, Cursor, VS Code, Claude) with a top-right skin dropdown (plus T3 Light, Warm Paper, and Terminal).
-- Built for narrow vertical panes next to chat: wrapping titles (never cut off), calm surface contrast, optional project summary subtitle, and lab logos with short model names (e.g. Claude logo + `sonnet`).
-- Waiting on you / calm banner: when nothing needs you, a quiet one-line All clear bar shows safe to ignore chat. Decisions and stalled working tasks (>20m silent) surface at the top with a tab count.
-  Questions show one at a time with their options and a detail box; sending says when the agent is not listening and keeps the answers.
-- One-click steering: when `T watch` (or `T inbox`) runs in the background, expanded cards expose Pause, Resume, Snooze +1d, Wake now, Promote to Next, Prune, and Steer buttons that update the board and wake the agent immediately.
-- A live mark with how long ago the last change was; it turns orange if the file stops loading.
-- A summary: percent done, a stacked bar (done, working, next), counts by status, total tokens, time worked,
-  and tokens per provider with the percent of its budget.
-- Work tab: calm task cards with status, lab logo + short model name, time, tokens, optional clickable proof thumbnails, and pull requests.
-  Gated tasks (`--until`, `--after`, `--blocker`) stay quietly marked with their gate and out of Waiting on you until conditions clear.
-  A parent's tokens include its subtasks.
-  Runs of finished siblings fold into `▸ ✓ n done`; click to open them.
-  Click a task to open progressive tabs: Summary (pressing info), Log (exact event history with delicate timestamps), and Details (id, model, start time, duration, tokens).
-- Flow map tab: compact SVG diagram auto-drawn from parent/child tasks showing parallel branches and gates.
-- Wishlist tab: separate idea catalog with open count badge, tags, attribution, progressive tabs, and a collapsible pruned drawer. Ideas never inflate active Work progress until promoted.
-- History tab: every event, newest first, one line each with model and tokens.
-  Click a row for the full note and where the task sits in the tree.
-- Spending tab: tokens per model, split into main chat and subagents, plus tokens reported by tasks.
-- A search box filters Work, Flow map, Wishlist, and History (press `/`).
+- **All-Repos Switcher & Overview:** switch between any tracked project or open the cross-repo exception dashboard sorted by what needs your eye.
+- **Lean & live:** receives Server-Sent Events from the shared local hub and loads pre-folded snapshots (never re-parsing full JSONL histories on every refresh), with on-demand older history pagination.
+- **Harness-matched skins:** matches T3 Code, Cursor, VS Code, or Claude automatically, with a top-right skin switcher (including T3 Light, Warm Paper, and Terminal).
+- **Waiting on you / calm bar:** surfaces decisions and stalled working tasks (>20m silent without heartbeats or logs) at the top, or shows a quiet All clear bar when nothing needs you.
+- **Durable one-click steering:** Pause, Resume, Snooze +1d, Wake now, Promote to Next, Prune, and Steer buttons save immediately and display `queued for agent` until acknowledged.
+- **Work, Flow map, Wishlist, History, Spending:** compact narrow-pane cards, progressive disclosure sub-tabs (`Summary | Log | Details`), clickable visual captures, SVG flow graph, separate wishlist catalog, paginated history, and token spend.
 
 Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.

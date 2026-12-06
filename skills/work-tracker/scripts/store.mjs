@@ -1,0 +1,657 @@
+// Shared tracker store: incremental JSONL reader, git-common-dir repo registry,
+// durable click queue, exact-once drain lock, and lean folded snapshots.
+import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export const DIR = ".tracker";
+export const GLYPH = {
+  planned: "·", next: "→", working: "▶", paused: "⏸",
+  waiting: "⏳", stopped: "⏹", dropped: "✗", done: "✓",
+};
+export const FIELDS = [
+  "title", "parent", "status", "progress", "note", "desc", "agent", "model",
+  "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread",
+];
+export const MEDIA_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
+export const STALL_MS = 20 * 60 * 1000;
+
+export class Refused extends Error {}
+export const refuse = (message) => { throw new Refused(message); };
+
+export function stateDir(env = process.env) {
+  return env.WORK_TRACKER_STATE_DIR
+    ? path.resolve(env.WORK_TRACKER_STATE_DIR)
+    : path.join(os.homedir(), ".local", "state", "work-tracker");
+}
+
+export function serverFile(env = process.env) {
+  return path.join(stateDir(env), "server.json");
+}
+
+export function atomicWriteJson(file, data, mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, mode ? { mode } : undefined);
+  fs.renameSync(tmp, file);
+}
+
+export function readJsonSafe(file, fallback = null) {
+  if (!fs.existsSync(file)) return fallback;
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; }
+}
+
+export function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; }
+}
+
+export function readServer(env = process.env) {
+  const info = readJsonSafe(serverFile(env));
+  if (!info || !info.port || !info.token || !pidAlive(info.pid)) return null;
+  return info;
+}
+
+// Fingerprint of hub code and page so ensureHub restarts stale hub processes cleanly.
+export function hubVersion(skillDir) {
+  const hash = crypto.createHash("sha256");
+  const files = [
+    path.join(skillDir, "scripts", "hub.mjs"),
+    path.join(skillDir, "scripts", "store.mjs"),
+    path.join(skillDir, "scripts", "usage.mjs"),
+    path.join(skillDir, "assets", "index.html"),
+  ];
+  for (const file of files) {
+    if (!fs.existsSync(file)) continue;
+    const st = fs.statSync(file);
+    hash.update(`${path.basename(file)}:${st.size}:${Math.round(st.mtimeMs)}\n`);
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
+export function detectHarness(env = process.env) {
+  if (env.T3CODE_CLI_PATH || env.T3CODE_THREAD_ID || env.T3_ACP_MCP_ENDPOINT) return "t3-code";
+  if (env.CURSOR_TRACE_ID || env.CURSOR_AGENT || /^cursor$/i.test(env.TERM_PROGRAM ?? "")) return "cursor";
+  if (env.VSCODE_PID || env.VSCODE_IPC_HOOK_CLI || /^vscode$/i.test(env.TERM_PROGRAM ?? "")) return "vscode";
+  if (env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT) return "claude";
+  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI) return "codex";
+  return null;
+}
+
+export function detectThread(env = process.env) {
+  return env.T3CODE_THREAD_ID || env.CODEX_THREAD_ID || env.CLAUDE_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || null;
+}
+
+// Resolve shared git common dir so sibling worktrees share the main checkout's tracker.
+export function gitCommonDir(dir) {
+  try {
+    const out = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    }).toString().trim();
+    return out ? fs.realpathSync(out) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function gitMainRoot(dir) {
+  const common = gitCommonDir(dir);
+  return common ? path.dirname(common) : null;
+}
+
+export function findTracker(start) {
+  const startAbs = path.resolve(start);
+  for (let folder = startAbs; ; folder = path.dirname(folder)) {
+    const candidate = path.join(folder, DIR);
+    if (fs.existsSync(candidate)) return candidate;
+    if (folder === path.dirname(folder)) break;
+  }
+  const mainRoot = gitMainRoot(startAbs);
+  if (mainRoot && fs.existsSync(path.join(mainRoot, DIR))) return path.join(mainRoot, DIR);
+  return null;
+}
+
+export function repoIdentity(tracker) {
+  const root = fs.realpathSync(path.dirname(tracker));
+  const common = gitCommonDir(root);
+  const key = common || root;
+  const base = path.basename(root).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "") || "project";
+  return { root, tracker: path.join(root, DIR), key, base };
+}
+
+export function registerRepo(tracker, name, env = process.env) {
+  const file = path.join(stateDir(env), "repos.json");
+  const reg = readJsonSafe(file, { repos: {} });
+  if (!reg.repos || typeof reg.repos !== "object") reg.repos = {};
+  const id = repoIdentity(tracker);
+  let slug = Object.values(reg.repos).find((r) => r.key === id.key || r.tracker === id.tracker)?.slug;
+  if (!slug) {
+    slug = id.base;
+    if (reg.repos[slug] && reg.repos[slug].key !== id.key) {
+      slug = `${id.base}-${crypto.createHash("sha256").update(id.key).digest("hex").slice(0, 4)}`;
+    }
+  }
+  reg.repos[slug] = {
+    slug,
+    key: id.key,
+    root: id.root,
+    tracker: id.tracker,
+    name: name || reg.repos[slug]?.name || path.basename(id.root),
+    updatedAt: new Date().toISOString(),
+  };
+  atomicWriteJson(file, reg);
+  return reg.repos[slug];
+}
+
+export function listRepos(env = process.env) {
+  const file = path.join(stateDir(env), "repos.json");
+  const reg = readJsonSafe(file, { repos: {} });
+  const list = Object.values(reg.repos || {}).filter((r) => r?.tracker && fs.existsSync(path.join(r.tracker, "events.jsonl")));
+  return list.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+}
+
+export function getRepo(slug, env = process.env) {
+  const file = path.join(stateDir(env), "repos.json");
+  const reg = readJsonSafe(file, { repos: {} });
+  const entry = reg.repos?.[slug];
+  return entry && fs.existsSync(path.join(entry.tracker, "events.jsonl")) ? entry : null;
+}
+
+export function wakeAt(until) {
+  if (!until) return null;
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(until) ? `${until}T00:00:00` : until;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export function isSnoozed(task, now = Date.now()) {
+  const at = wakeAt(task.until);
+  return at != null && at > now;
+}
+
+export function parseUntil(text) {
+  if (text == null) return undefined;
+  const trimmed = String(text).trim();
+  if (!trimmed || /^(clear|none)$/i.test(trimmed)) return "";
+  if (wakeAt(trimmed) == null) refuse(`not a valid date or timestamp for --until: ${text}`);
+  return trimmed;
+}
+
+export function parseAfter(text, tasks) {
+  if (text == null) return undefined;
+  const trimmed = String(text).trim();
+  if (!trimmed || /^(clear|none)$/i.test(trimmed)) return [];
+  const ids = trimmed.split(",").map((each) => each.trim()).filter(Boolean);
+  for (const dep of ids) {
+    if (!tasks.has(dep)) refuse(`dependency \`${dep}\` does not exist`);
+  }
+  return [...new Set(ids)];
+}
+
+export function parseBlocker(text) {
+  if (text == null) return undefined;
+  const trimmed = String(text).trim();
+  if (!trimmed || /^(clear|none)$/i.test(trimmed)) return "";
+  return trimmed;
+}
+
+export function blockers(task, tasks, now = Date.now()) {
+  if (!task || task.kind === "wish" || task.status === "done" || task.status === "dropped") return [];
+  const list = [];
+  if (isSnoozed(task, now)) list.push({ kind: "until", until: task.until });
+  if (Array.isArray(task.after) && task.after.length) {
+    const pending = task.after.filter((id) => tasks.get(id)?.status !== "done");
+    if (pending.length) list.push({ kind: "after", ids: pending });
+  }
+  if (task.blocker) {
+    const expiredDate = task.until && !isSnoozed(task, now);
+    if (!expiredDate) list.push({ kind: "blocker", label: task.blocker });
+  }
+  return list;
+}
+
+export function isBlocked(task, tasks, now = Date.now()) {
+  return blockers(task, tasks, now).length > 0;
+}
+
+export function asking(tasks, now = Date.now()) {
+  return [...tasks.values()].filter(
+    (task) => task.kind !== "wish" && task.status === "waiting" && task.ask && !task.answer && !isBlocked(task, tasks, now),
+  );
+}
+
+export function providerOf(model) {
+  if (!model) return "unassigned";
+  const name = String(model).toLowerCase();
+  if (name.includes(":")) return name.split(":")[0];
+  if (/claude|anthropic|opus|sonnet|haiku/.test(name)) return "claude";
+  if (/openai|chatgpt|gpt|codex/.test(name)) return "openai";
+  if (/gemini|google|antigravity|neon|carbon/.test(name)) return "gemini";
+  if (/grok|xai/.test(name)) return "grok";
+  if (/deepseek/.test(name)) return "deepseek";
+  return "other";
+}
+
+// Incremental JSONL reader and folder: O(appended bytes) instead of re-reading full history.
+export class RepoCache {
+  constructor(tracker, { maxHistory = 100, maxTaskLog = 30 } = {}) {
+    this.tracker = tracker;
+    this.file = path.join(tracker, "events.jsonl");
+    this.maxHistory = maxHistory;
+    this.maxTaskLog = maxTaskLog;
+    this.reset();
+  }
+
+  reset() {
+    this.byteOffset = 0;
+    this.tail = "";
+    this.rev = 0;
+    this.totalEvents = 0;
+    this.firstTs = null;
+    this.lastTs = null;
+    this.name = path.basename(path.dirname(this.tracker));
+    this.about = "";
+    this.harness = null;
+    this.tasks = new Map();
+    this.spend = {};
+    this.budgets = {};
+    this.pendingActions = new Map();
+    this.recentEvents = [];
+  }
+
+  applyEvent(event) {
+    const index = this.totalEvents++;
+    if (!this.firstTs && event.ts) this.firstTs = event.ts;
+    if (event.ts) this.lastTs = event.ts;
+    if (event.project) this.name = event.project;
+    if (event.about != null) this.about = event.about;
+    if (event.harness) this.harness = event.harness;
+    if (event.budget) this.budgets[event.budget.provider] = event.budget.tokens;
+    if (event.ack) {
+      this.pendingActions.delete(event.ack);
+      this.pushRecent(index, event);
+      return;
+    }
+    if (event.actionId) {
+      this.pendingActions.set(event.actionId, {
+        actionId: event.actionId,
+        kind: event.steer ? "action" : "answer",
+        ts: event.ts,
+        id: event.id,
+        thread: event.targetThread ?? null,
+        steer: event.steer ?? null,
+        answer: event.answer ?? null,
+        question: event.question ?? null,
+        summary: event.summary ?? null,
+      });
+    }
+    if (event.id) {
+      if (!this.tasks.has(event.id)) {
+        this.tasks.set(event.id, {
+          id: event.id, title: event.id, parent: null, status: "planned", kind: "task",
+          tokens: 0, logCount: 0, log: [],
+        });
+      }
+      const task = this.tasks.get(event.id);
+      if (event.status) {
+        delete task.ask;
+        delete task.answer;
+        if (event.status === "working" || event.status === "done" || event.status === "dropped") {
+          delete task.until;
+          delete task.after;
+          delete task.blocker;
+        }
+      }
+      for (const field of FIELDS) {
+        if (event[field] != null) {
+          if (field === "until" && event.until === "") delete task.until;
+          else if (field === "blocker" && event.blocker === "") delete task.blocker;
+          else if (field === "after" && Array.isArray(event.after) && !event.after.length) delete task.after;
+          else task[field] = event[field];
+        }
+      }
+      if (event.tokens) {
+        const who = providerOf(event.model || task.model);
+        task.tokens += event.tokens;
+        this.spend[who] = (this.spend[who] || 0) + event.tokens;
+      }
+      if (event.status === "working" && !task.started) task.started = event.ts;
+      if (event.status) task.ended = event.status === "working" ? null : event.ts;
+      task.lastTs = event.ts;
+      task.logCount += 1;
+      const compactLog = { ts: event.ts };
+      for (const k of ["status", "progress", "note", "ask", "answer", "until", "after", "blocker", "img", "steer", "actionId"]) {
+        if (event[k] != null) compactLog[k] = event[k];
+      }
+      task.log.push(compactLog);
+      if (task.log.length > this.maxTaskLog) task.log.shift();
+    }
+    this.pushRecent(index, event);
+  }
+
+  pushRecent(index, event) {
+    const row = { index, ts: event.ts };
+    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack"]) {
+      if (event[k] != null) row[k] = event[k];
+    }
+    this.recentEvents.push(row);
+    if (this.recentEvents.length > this.maxHistory) this.recentEvents.shift();
+  }
+
+  // Read only newly appended bytes from events.jsonl. Returns number of new events parsed.
+  sync() {
+    if (!fs.existsSync(this.file)) return 0;
+    const stat = fs.statSync(this.file);
+    if (stat.size < this.byteOffset) this.reset();
+    if (stat.size === this.byteOffset) return 0;
+    const delta = stat.size - this.byteOffset;
+    const buf = Buffer.alloc(delta);
+    const fd = fs.openSync(this.file, "r");
+    let bytesRead = 0;
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, delta, this.byteOffset);
+    } finally {
+      fs.closeSync(fd);
+    }
+    this.byteOffset += bytesRead;
+    const text = this.tail + buf.toString("utf8", 0, bytesRead);
+    const lines = text.split("\n");
+    this.tail = lines.pop() ?? "";
+    let added = 0;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        this.applyEvent(JSON.parse(line));
+        added += 1;
+      } catch {}
+    }
+    if (added > 0) this.rev += 1;
+    return added;
+  }
+
+  snapshot({ slug = null, usage = null, harness = null, hub = null, heartbeats = null } = {}) {
+    this.sync();
+    const items = [...this.tasks.values()];
+    const pending = [...this.pendingActions.values()];
+    const historyStart = this.recentEvents.length ? this.recentEvents[0].index : this.totalEvents;
+    return {
+      mode: "snapshot",
+      rev: this.rev,
+      slug,
+      name: this.name,
+      about: this.about || "",
+      harness: harness || this.harness || null,
+      firstTs: this.firstTs,
+      lastTs: this.lastTs,
+      totalEvents: this.totalEvents,
+      historyStart,
+      historyHasMore: historyStart > 0,
+      items,
+      spend: this.spend,
+      budgets: this.budgets,
+      pending,
+      recentEvents: this.recentEvents,
+      usage: usage || null,
+      hub: hub || null,
+      heartbeats: heartbeats || null,
+    };
+  }
+
+  summary({ slug, usage = null, heartbeatAt = null, now = Date.now() } = {}) {
+    this.sync();
+    const all = [...this.tasks.values()].filter((t) => t.kind !== "wish");
+    const wishes = [...this.tasks.values()].filter((t) => t.kind === "wish" && t.status !== "pruned");
+    const parentIds = new Set(all.map((t) => t.parent).filter(Boolean));
+    const leaves = all.filter((t) => !parentIds.has(t.id) && t.status !== "dropped");
+    const done = leaves.filter((t) => t.status === "done").length;
+    const working = all.filter((t) => t.status === "working");
+    const waiting = all.filter((t) => t.status === "waiting" && !t.answer && !isBlocked(t, this.tasks, now));
+    const blocked = all.filter((t) => t.status !== "done" && t.status !== "dropped" && isBlocked(t, this.tasks, now));
+    const sessions = usage?.rows ?? [];
+    const lastSessMs = sessions.reduce((max, row) => Math.max(max, Date.parse(row.last || "") || 0), 0);
+    const hbMs = heartbeatAt ? Date.parse(heartbeatAt) || 0 : 0;
+    const stalled = working.filter((t) => {
+      const lastEvMs = t.lastTs ? Date.parse(t.lastTs) || 0 : 0;
+      const newest = Math.max(lastEvMs, lastSessMs, hbMs);
+      return newest > 0 && now - newest >= STALL_MS;
+    });
+    const reportedTok = Object.values(this.spend).reduce((s, n) => s + n, 0);
+    const sessionTok = sessions.reduce((s, r) => s + (r.input || 0) + (r.output || 0), 0);
+    const highlights = [];
+    for (const t of waiting.slice(0, 2)) {
+      highlights.push({ kind: "ask", id: t.id, title: t.title, text: t.ask?.question || t.note || "" });
+    }
+    if (highlights.length < 2) {
+      for (const t of stalled.slice(0, 2 - highlights.length)) {
+        highlights.push({ kind: "stalled", id: t.id, title: t.title, text: t.note || "" });
+      }
+    }
+    if (!highlights.length) {
+      for (const t of working.slice(0, 1)) {
+        highlights.push({ kind: "working", id: t.id, title: t.title, text: t.note || "" });
+      }
+    }
+    return {
+      slug,
+      name: this.name,
+      about: this.about || "",
+      root: path.dirname(this.tracker),
+      rev: this.rev,
+      lastTs: this.lastTs,
+      heartbeatAt,
+      working: working.length,
+      waiting: waiting.length,
+      stalled: stalled.length,
+      blocked: blocked.length,
+      done,
+      total: leaves.length,
+      wishes: wishes.length,
+      pendingCount: this.pendingActions.size,
+      tokens: reportedTok + sessionTok,
+      highlights,
+    };
+  }
+}
+
+export function readEventsPage(tracker, { before = Infinity, limit = 100 } = {}) {
+  const file = path.join(tracker, "events.jsonl");
+  if (!fs.existsSync(file)) return { events: [], total: 0, start: 0, end: 0, hasMore: false };
+  const lines = fs.readFileSync(file, "utf8").split("\n").filter((l) => l.trim());
+  const end = Math.min(lines.length, Number.isFinite(before) ? Math.max(0, before) : lines.length);
+  const start = Math.max(0, end - Math.min(250, Math.max(1, limit)));
+  const events = [];
+  for (let i = start; i < end; i++) {
+    try { events.push({ index: i, ...JSON.parse(lines[i]) }); } catch {}
+  }
+  return { events, total: lines.length, start, end, hasMore: start > 0 };
+}
+
+export function appendRawEvent(tracker, fields, env = process.env) {
+  const event = { ts: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
+  // Only stamp agent thread on non-click task events so owner clicks never overwrite task.thread.
+  const thread = fields.id && !fields.actionId && !fields.ack && fields.thread === undefined ? detectThread(env) : undefined;
+  for (const [key, value] of Object.entries(fields)) if (value != null) event[key] = value;
+  if (thread) event.thread = thread;
+  fs.appendFileSync(path.join(tracker, "events.jsonl"), `${JSON.stringify(event)}\n`);
+  return event;
+}
+
+export function readStoredHarness(tracker) {
+  const file = path.join(tracker, "events.js");
+  if (!fs.existsSync(file)) return null;
+  const match = /"harness":"([^"]+)"/.exec(fs.readFileSync(file, "utf8").slice(0, 1024));
+  return match ? match[1] : null;
+}
+
+// Write a bounded, lean offline snapshot to .tracker/events.js so file:// stays fast at any history size.
+export function writeOfflineSnapshot(tracker, { env = process.env, cache = null, hub = undefined } = {}) {
+  const store = cache ?? new RepoCache(tracker, { maxHistory: 60, maxTaskLog: 20 });
+  store.sync();
+  const reg = registerRepo(tracker, store.name, env);
+  const harness = detectHarness(env) ?? store.harness ?? readStoredHarness(tracker);
+  const activeHub = hub !== undefined ? hub : (() => {
+    const info = readServer(env);
+    return info ? { port: info.port, token: info.token, slug: reg.slug } : null;
+  })();
+  const snap = store.snapshot({ slug: reg.slug, harness, hub: activeHub });
+  if (snap.recentEvents.length > 60) {
+    snap.recentEvents = snap.recentEvents.slice(-60);
+    snap.historyStart = snap.recentEvents[0].index;
+    snap.historyHasMore = snap.historyStart > 0;
+  }
+  const draft = path.join(tracker, `events.js.tmp-${process.pid}-${crypto.randomBytes(2).toString("hex")}`);
+  fs.writeFileSync(draft, `window.TRACKER = ${JSON.stringify(snap)};\n`);
+  fs.renameSync(draft, path.join(tracker, "events.js"));
+  return { reg, snapshot: snap };
+}
+
+// Validate and durably queue owner answers in events.jsonl with unique actionIds.
+export function recordAnswers(tracker, answers, { env = process.env, cache = null, hub = undefined } = {}) {
+  const store = cache ?? new RepoCache(tracker);
+  store.sync();
+  const open = new Map(asking(store.tasks).map((task) => [task.id, task]));
+  if (!Array.isArray(answers) || !answers.length) refuse("no answers");
+  const rows = answers.map(({ id, choice, text } = {}) => {
+    const task = open.get(id);
+    if (!task) refuse(`\`${id}\` has no open question`);
+    open.delete(id);
+    const reply = {};
+    if (choice) reply.choice = task.ask.options.includes(choice) ? choice : refuse(`\`${choice}\` is not an option for \`${id}\``);
+    if (typeof text === "string" && text.trim()) reply.text = text.trim();
+    if (!reply.choice && !reply.text) refuse(`empty answer for \`${id}\``);
+    const summary = `${id}: ${task.ask.question} -> ${[reply.choice, reply.text].filter(Boolean).join("; ")}`;
+    return { id, question: task.ask.question, answer: reply, targetThread: task.thread ?? undefined, summary };
+  });
+  const actionIds = [];
+  for (const row of rows) {
+    const actionId = `act-${crypto.randomBytes(4).toString("hex")}`;
+    actionIds.push(actionId);
+    appendRawEvent(tracker, {
+      id: row.id,
+      answer: row.answer,
+      question: row.question,
+      actionId,
+      targetThread: row.targetThread,
+      summary: row.summary,
+    }, env);
+  }
+  writeOfflineSnapshot(tracker, { env, cache, hub });
+  return { actionIds, lines: rows.map((r) => r.summary) };
+}
+
+// Validate and durably queue one interactive board action in events.jsonl.
+export function recordAction(tracker, action, { env = process.env, cache = null, hub = undefined } = {}) {
+  if (!action || typeof action !== "object") refuse("missing action");
+  const { type, id, text, until } = action;
+  const store = cache ?? new RepoCache(tracker);
+  store.sync();
+  const item = store.tasks.get(id);
+  if (!item) refuse(`unknown item \`${id}\``);
+  const noteText = typeof text === "string" && text.trim() ? text.trim() : "";
+  const actionId = `act-${crypto.randomBytes(4).toString("hex")}`;
+  const base = {
+    id,
+    actionId,
+    targetThread: item.thread ?? undefined,
+    steer: { type, ...(noteText ? { text: noteText } : {}), ...(until ? { until } : {}) },
+  };
+  let summary = "";
+  let patch = null;
+  if (type === "pause") {
+    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
+    summary = `action pause ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`;
+    patch = { status: "paused", note: noteText || "Paused from tracker" };
+  } else if (type === "resume") {
+    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
+    summary = `action resume ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`;
+    patch = { status: "working", note: noteText || "Resumed from tracker" };
+  } else if (type === "snooze") {
+    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
+    const date = parseUntil(until);
+    if (!date) refuse("snooze requires a date");
+    summary = `action snooze ${id}: ${item.title} -> until ${date}`;
+    patch = { until: date, note: noteText || `Snoozed until ${date} from tracker` };
+  } else if (type === "wake") {
+    if (item.kind === "wish") refuse(`\`${id}\` is a wish, not a task`);
+    summary = `action wake ${id}: ${item.title}`;
+    patch = { until: "", blocker: "", note: noteText || "Woken from tracker" };
+  } else if (type === "promote") {
+    if (item.kind !== "wish") refuse(`\`${id}\` is already in the work tree`);
+    summary = `action promote ${id}: ${item.title} -> next`;
+    patch = { kind: "task", status: "next", note: noteText || "Promoted from tracker" };
+  } else if (type === "prune") {
+    if (item.kind !== "wish") refuse(`\`${id}\` is a task, not a wish; use \`set ${id} dropped\``);
+    summary = `action prune ${id}: ${item.title}${noteText ? ` -> ${noteText}` : ""}`;
+    patch = { status: "pruned", note: noteText || "Pruned from tracker" };
+  } else if (type === "nudge") {
+    if (!noteText) refuse("empty steer message");
+    summary = `action steer ${id}: ${item.title} -> ${noteText}`;
+    patch = { note: `Owner: ${noteText}` };
+  } else {
+    refuse(`unknown action: ${type}`);
+  }
+  appendRawEvent(tracker, { ...base, ...patch, summary }, env);
+  writeOfflineSnapshot(tracker, { env, cache, hub });
+  return { actionIds: [actionId], lines: [summary] };
+}
+
+function withDrainLock(tracker, fn) {
+  const lockFile = path.join(tracker, ".drain.lock");
+  let fd = null;
+  const deadline = Date.now() + 2000;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lockFile, "wx");
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      try {
+        const st = fs.statSync(lockFile);
+        if (Date.now() - st.mtimeMs > 5000) fs.rmSync(lockFile, { force: true });
+      } catch {}
+      if (Date.now() >= deadline) break;
+      const buf = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(buf, 0, 0, 15);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+      try { fs.rmSync(lockFile, { force: true }); } catch {}
+    }
+  }
+}
+
+export function listPending(tracker, { thread = null, all = false, kinds = null } = {}) {
+  const store = new RepoCache(tracker);
+  store.sync();
+  return [...store.pendingActions.values()].filter((entry) => {
+    if (kinds && !kinds.includes(entry.kind)) return false;
+    if (all || !thread) return true;
+    return !entry.thread || entry.thread === thread;
+  });
+}
+
+// Exact-once delivery: claim matching unacked clicks/answers, append ack rows, return summary lines.
+export function drainPending(tracker, { thread = null, all = false, kinds = null, env = process.env } = {}) {
+  return withDrainLock(tracker, () => {
+    const store = new RepoCache(tracker);
+    store.sync();
+    const matched = [...store.pendingActions.values()].filter((entry) => {
+      if (kinds && !kinds.includes(entry.kind)) return false;
+      if (all || !thread) return true;
+      return !entry.thread || entry.thread === thread;
+    });
+    if (!matched.length) return [];
+    const lines = [];
+    for (const entry of matched) {
+      appendRawEvent(tracker, { ack: entry.actionId, by: thread || undefined }, env);
+      lines.push(entry.summary || `${entry.id}: ${entry.kind}`);
+    }
+    writeOfflineSnapshot(tracker, { env, cache: store });
+    return lines;
+  });
+}

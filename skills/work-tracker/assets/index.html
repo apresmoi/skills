@@ -381,8 +381,9 @@
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
+    flex: 1;
   }
   .pulse {
     width: 7px;
@@ -415,6 +416,22 @@
   }
   .fresh.stale { color: var(--waiting-fg); }
 
+  .back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--mute);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    white-space: nowrap;
+    flex: none;
+  }
+  .back-btn:hover { color: var(--ink); background: var(--hover); border-color: var(--mute); }
+
   .skin-select {
     appearance: none;
     background: var(--surface);
@@ -435,6 +452,451 @@
   }
   .skin-select:hover { border-color: var(--mute); }
   .skin-select:focus { outline: 1px solid var(--working); border-color: var(--working); }
+
+  /* Custom rich repo switcher dropdown */
+  .repo-switcher {
+    position: relative;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .repo-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 210px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .repo-trigger:hover, .repo-trigger[aria-expanded="true"] {
+    background: var(--hover);
+    border-color: var(--mute);
+  }
+  .repo-trigger-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .repo-trigger-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--waiting-bg);
+    color: var(--waiting-fg);
+    border: 1px solid var(--waiting-border);
+    flex: none;
+  }
+  .repo-trigger-caret {
+    font-size: 10px;
+    color: var(--mute);
+    flex: none;
+  }
+  .repo-menu {
+    position: fixed;
+    top: 48px;
+    left: 16px;
+    width: min(470px, calc(100vw - 32px));
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  :root[data-mode="light"] .repo-menu {
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.14);
+  }
+  .rm-head {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .rm-search {
+    all: unset;
+    box-sizing: border-box;
+    flex: 1;
+    min-width: 0;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink);
+  }
+  .rm-search:focus { border-color: var(--working); }
+  .rm-search::placeholder { color: var(--mute); }
+  .rm-list {
+    max-height: 440px;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  .rm-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-align: left;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+  }
+  .rm-row > * { min-width: 0; max-width: 100%; }
+  .rm-row:hover, .rm-row.kb {
+    background: var(--hover);
+    border-color: var(--border-strong);
+  }
+  .rm-row.is-current {
+    background: var(--raised);
+    border-color: var(--border-strong);
+  }
+  .rm-row.has-ask { border-color: var(--waiting-border); }
+  .rm-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .rm-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .rm-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rm-check {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--done-fg);
+    flex: none;
+  }
+  .rm-about {
+    padding-left: 14px;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--mute);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rm-sub {
+    padding-left: 14px;
+    font-size: 11px;
+    line-height: 1.38;
+    color: var(--mute);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .rm-sub.is-ask { color: var(--ink); }
+  .rm-sub-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    margin-right: 5px;
+    color: var(--mute);
+  }
+  .rm-sub.is-ask .rm-sub-tag { color: var(--waiting-fg); font-weight: 600; }
+  .rm-sub.is-working .rm-sub-tag { color: var(--working-fg); }
+  .rm-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 14px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--mute);
+  }
+  .rm-bottom {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .rm-bottom:hover { background: var(--hover); }
+  .rm-bottom-meta {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--mute);
+  }
+
+  .pill.s-queued {
+    background: var(--waiting-bg);
+    color: var(--waiting-fg);
+    border-color: var(--waiting-border);
+  }
+  .pill.s-stalled {
+    background: var(--raised);
+    color: var(--waiting-fg);
+    border-color: var(--border-strong);
+  }
+  .load-more {
+    width: 100%;
+    margin: 10px 0 6px;
+    padding: 7px 12px;
+    text-align: center;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--mute);
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+  }
+  .load-more:hover { color: var(--ink); border-color: var(--mute); }
+
+  /* All-Repos Landing */
+  .ov-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    margin: 6px 0 10px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .ov-summary.has-alert {
+    background: var(--waiting-bg);
+    border-color: var(--waiting-border);
+  }
+  .ov-summary .ov-headline {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .ov-summary.has-alert .ov-headline { color: var(--waiting-fg); }
+  .ov-stats {
+    color: var(--mute);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .ov-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+  }
+  .ov-toolbar button {
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--mute);
+    white-space: nowrap;
+  }
+  .ov-toolbar button:hover { color: var(--ink); background: var(--surface); }
+  .ov-toolbar button.on { color: var(--ink); background: var(--raised); }
+  .ov-toolbar input {
+    all: unset;
+    box-sizing: border-box;
+    margin-left: auto;
+    width: 16ch;
+    max-width: 40%;
+    padding: 4px 8px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .ov-toolbar input:focus { border-color: var(--working); }
+  .ov-toolbar input::placeholder { color: var(--mute); }
+  .ov-section {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--mute);
+    padding: 8px 2px 5px;
+  }
+  .ov-section:first-child { padding-top: 2px; }
+  .ov-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .ov-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .ov-card > * { min-width: 0; max-width: 100%; }
+  .ov-card:hover { background: var(--hover); border-color: var(--border-strong); }
+  .ov-card.has-ask { border-color: var(--waiting-border); }
+  .ov-card.has-ask:hover { border-color: var(--waiting); }
+  .ov-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ov-name-wrap {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+  }
+  .ov-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex: none;
+    background: var(--done);
+  }
+  .ov-dot.waiting { background: var(--waiting); }
+  .ov-dot.working { background: var(--working); }
+  .ov-dot.quiet { background: var(--planned); }
+  .ov-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ov-chev {
+    color: var(--mute);
+    font-size: 14px;
+    line-height: 1;
+    margin-left: 2px;
+    opacity: 0.65;
+  }
+  .ov-card:hover .ov-chev { opacity: 1; color: var(--ink); }
+  .ov-about {
+    font-size: 11.5px;
+    color: var(--mute);
+    line-height: 1.4;
+    padding-left: 14px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  .ov-highlights {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-left: 14px;
+    min-width: 0;
+  }
+  .ov-hl {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11.5px;
+    line-height: 1.38;
+    color: var(--mute);
+    min-width: 0;
+  }
+  .ov-hl.is-ask { color: var(--ink); }
+  .ov-hl-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    flex: none;
+    color: var(--mute);
+  }
+  .ov-hl.is-ask .ov-hl-tag { color: var(--waiting-fg); font-weight: 600; }
+  .ov-hl.is-working .ov-hl-tag { color: var(--working-fg); }
+  .ov-hl-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .ov-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-left: 14px;
+    padding-top: 2px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--mute);
+  }
+  .ov-meta {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ov-ago {
+    margin-left: auto;
+    white-space: nowrap;
+    flex: none;
+    opacity: 0.85;
+  }
+  .ov-bar {
+    width: 54px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--border);
+    overflow: hidden;
+    flex: none;
+  }
+  .ov-bar i {
+    display: block;
+    height: 100%;
+    background: var(--done);
+  }
 
   /* Progress & summary */
   header { margin-bottom: 14px; }
@@ -1242,15 +1704,20 @@
 <main>
   <div class="topbar">
     <div class="brand">
+      <button id="back-home" class="back-btn" title="Back to all tracked repos" hidden>‹ Repos</button>
       <span id="pulse" class="pulse"></span>
+      <div id="repo-switcher" class="repo-switcher" hidden>
+        <button id="repo-trigger" class="repo-trigger" aria-haspopup="listbox" aria-expanded="false"></button>
+      </div>
       <h1 id="project-name">Work tracker</h1>
       <span id="fresh" class="fresh"></span>
     </div>
     <select id="skin" class="skin-select" aria-label="Editor skin"></select>
   </div>
+  <div id="repo-menu" class="repo-menu" role="listbox" hidden></div>
   <p id="project-about" class="about" hidden></p>
   <header id="summary"></header>
-  <nav>
+  <nav id="tabs">
     <button data-tab="tree">Work</button>
     <button data-tab="map">Flow map</button>
     <button data-tab="wishlist" id="tab-wishlist">Wishlist</button>
@@ -1297,7 +1764,7 @@ const SKINS = [
 const HARNESS_SKIN = { "t3-code": "t3-code", cursor: "cursor", vscode: "vscode", claude: "claude", codex: "t3-code" };
 const HARNESS_LABEL = { "t3-code": "T3 Code", cursor: "Cursor", vscode: "VS Code", claude: "Claude", codex: "Codex" };
 const SKIN_KEY = "work-tracker-skin";
-const REFRESH_MS = 3000;
+const OFFLINE_POLL_MS = 5000;
 const STALE_MS = 15000;
 const STALL_MS = 20 * 60 * 1000;
 const FOLD_FROM = 2;
@@ -1306,20 +1773,53 @@ const BEAT_MS = 350;
 const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
 const ui = {
-  tab: "tree", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
+  viewMode: "repo", tab: "tree", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
   said: "", toast: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
-  nudgeId: null, skin: "auto",
+  nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
+  menuOpen: false, menuQuery: "", menuIdx: -1,
 };
 try { ui.skin = localStorage.getItem(SKIN_KEY) || "auto"; } catch {}
 let data = null;
+let state = null;
 let read = 0;
-let inbox = null;
-let listeners = [];
-const deadListeners = new Set();
-const verifiedListeners = new Map();
-let inboxSig = "";
+let hubConfig = window.TRACKER_HUB || null;
+let hubConnected = false;
+let activeSlug = new URLSearchParams(location.search).get("repo") || null;
+let repoList = [];
+let sse = null;
+let sseTarget = "";
+let reconnectTimer = 0;
 let drafts = {};
 try { drafts = JSON.parse(localStorage.getItem(DRAFTS)) || {}; } catch {}
+
+function hubBase() {
+  if (!hubConfig?.port) return "";
+  if (hubConfig.origin && location.protocol.startsWith("http")) return "";
+  return `http://127.0.0.1:${hubConfig.port}`;
+}
+
+function hubUrl(pathname, params = {}) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null && v !== "") qs.set(k, String(v));
+  const query = qs.toString();
+  return `${hubBase()}${pathname}${query ? `?${query}` : ""}`;
+}
+
+function hubHeaders() {
+  return hubConfig?.token ? { "X-Tracker-Token": hubConfig.token } : {};
+}
+
+function iconUrl(name) {
+  return hubConnected && hubConfig ? hubUrl(`/icons/${name}.svg`) : `icons/${name}.svg`;
+}
+
+function mediaUrl(rel) {
+  if (!rel) return "";
+  if (hubConnected && hubConfig && activeSlug && rel.startsWith("media/")) {
+    return hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/${rel}`, { token: hubConfig.token });
+  }
+  return rel;
+}
 
 function el(tag, name, ...kids) {
   const node = document.createElement(tag);
@@ -1477,7 +1977,7 @@ function shortModel(model) {
 function mark(name) {
   if (!PROVIDERS.some(([known]) => known === name)) return el("span", "logo", "◇");
   const image = el("img", `logo ${name}`);
-  image.src = `icons/${name}.svg`;
+  image.src = iconUrl(name);
   image.alt = "";
   return image;
 }
@@ -1513,16 +2013,77 @@ function closeLightbox() {
 
 function captureThumb(task, mini = false) {
   if (!task.img) return null;
+  const src = mediaUrl(task.img);
   const img = el("img");
-  img.src = task.img;
+  img.src = src;
   img.alt = task.caption || task.title;
   const btn = el("button", `cap-btn${mini ? " mini" : ""}`, img, !mini && task.caption ? el("span", "cap-label", task.caption) : null);
   btn.title = task.caption || "Click to enlarge capture";
   btn.onclick = (event) => {
     event.stopPropagation();
-    openLightbox(task.img, task.caption || task.title);
+    openLightbox(src, task.caption || task.title);
   };
   return btn;
+}
+
+// Build view state in O(items) from a pre-folded snapshot, or fold legacy raw events arrays.
+function parseState(payload) {
+  if (!payload) return null;
+  if (payload.mode === "snapshot") {
+    const tasks = new Map();
+    for (const raw of payload.items || []) {
+      tasks.set(raw.id, { ...raw, kids: [], log: Array.isArray(raw.log) ? raw.log : [] });
+    }
+    const roots = [];
+    const wishes = [];
+    for (const task of tasks.values()) {
+      if (task.kind === "wish") { wishes.push(task); continue; }
+      const parent = tasks.get(task.parent);
+      (parent && parent.kind !== "wish" ? parent.kids : roots).push(task);
+    }
+    const pending = Array.isArray(payload.pending) ? payload.pending : [];
+    const pendingByTask = new Map();
+    for (const item of pending) {
+      if (!pendingByTask.has(item.id)) pendingByTask.set(item.id, []);
+      pendingByTask.get(item.id).push(item);
+    }
+    return {
+      tasks, roots, wishes,
+      spend: payload.spend || {},
+      budgets: payload.budgets || {},
+      pending, pendingByTask,
+      recentEvents: Array.isArray(payload.recentEvents) ? payload.recentEvents : [],
+      historyStart: payload.historyStart ?? 0,
+      historyHasMore: Boolean(payload.historyHasMore),
+      totalEvents: payload.totalEvents ?? 0,
+      lastTs: payload.lastTs || null,
+      usage: payload.usage || window.TRACKER_USAGE || null,
+      heartbeats: Array.isArray(payload.heartbeats) ? payload.heartbeats : [],
+    };
+  }
+  const folded = fold(payload.events || []);
+  return {
+    ...folded,
+    pending: [],
+    pendingByTask: new Map(),
+    recentEvents: (payload.events || []).map((ev, index) => ({ index, ...ev })),
+    historyStart: 0,
+    historyHasMore: false,
+    totalEvents: (payload.events || []).length,
+    lastTs: payload.events?.at(-1)?.ts || null,
+    usage: window.TRACKER_USAGE || null,
+    heartbeats: [],
+  };
+}
+
+function setData(payload) {
+  data = payload;
+  if (payload?.slug && !activeSlug) activeSlug = payload.slug;
+  if (payload?.hub && (!hubConfig || (!hubConfig.origin && (hubConfig.port !== payload.hub.port || hubConfig.token !== payload.hub.token)))) {
+    hubConfig = payload.hub;
+  }
+  state = parseState(payload);
+  read = Date.now();
 }
 
 // Replay the history into the current state of every task, in creation order.
@@ -1631,172 +2192,85 @@ function tomorrowIso() {
 
 function stalledMs(task) {
   if (task.kind === "wish" || task.status !== "working") return null;
-  const lastEv = task.log.at(-1)?.ts;
+  const lastEv = task.lastTs || task.log.at(-1)?.ts;
   const lastEvMs = lastEv ? Date.parse(lastEv) : 0;
-  const sessions = window.TRACKER_USAGE?.rows ?? [];
+  const sessions = state?.usage?.rows ?? [];
   const lastSessMs = sessions.reduce((max, row) => Math.max(max, Date.parse(row.last || "") || 0), 0);
-  const newest = Math.max(lastEvMs, lastSessMs);
+  const hbs = state?.heartbeats ?? [];
+  const lastHbMs = hbs.reduce((max, hb) => {
+    if (task.thread && hb.thread && hb.thread !== task.thread) return max;
+    return Math.max(max, Date.parse(hb.at || "") || 0);
+  }, 0);
+  const newest = Math.max(lastEvMs, lastSessMs, lastHbMs);
   if (!newest) return null;
   const silent = Date.now() - newest;
   return silent >= STALL_MS ? silent : null;
 }
 
-function listenerKey(entry) {
-  return `${entry.port}:${entry.token}`;
-}
-
-function orderedListeners(preferredThread) {
-  if (!preferredThread) return [...listeners].reverse();
-  const mine = listeners.filter((entry) => entry.thread === preferredThread).reverse();
-  const rest = listeners.filter((entry) => entry.thread !== preferredThread).reverse();
-  return [...mine, ...rest];
-}
-
-function syncInboxUi() {
-  const sendBtn = document.getElementById("send");
-  if (sendBtn && data) {
-    const n = replies(fold(data.events).tasks).length;
-    sendBtn.hidden = !n;
-    sendBtn.textContent = sendLabel(n);
-  }
-  const typing = document.activeElement?.matches(".ask input, .nudge-input");
-  if (data && !window.getSelection().toString() && !typing) render();
-}
-
-async function verifyEntry(entry) {
-  const k = listenerKey(entry);
-  if (deadListeners.has(k)) return false;
-  const cachedAt = verifiedListeners.get(k);
-  if (cachedAt && Date.now() - cachedAt < 15000) return true;
+async function postHubAction(payload) {
+  if (!hubConnected || !hubConfig || !activeSlug) return { ok: false, away: true };
   try {
-    const res = await fetch(`http://127.0.0.1:${entry.port}/`, { signal: AbortSignal.timeout(600) });
-    if (res.ok) {
-      verifiedListeners.set(k, Date.now());
-      return true;
+    const response = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/action`), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...hubHeaders() },
+      body: JSON.stringify({ token: hubConfig.token, ...payload }),
+      signal: AbortSignal.timeout(4000),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok) return { ok: true, body };
+    if (response.status === 403) {
+      hubConnected = false;
+      return { ok: false, away: true };
     }
-  } catch {}
-  deadListeners.add(k);
-  verifiedListeners.delete(k);
-  return false;
+    return { ok: false, error: body.error || response.status };
+  } catch {
+    hubConnected = false;
+    return { ok: false, away: true };
+  }
 }
 
-function loadInboxScript() {
-  return new Promise((resolve) => {
-    window.TRACKER_INBOX = null;
-    load("inbox.js", () => {
-      const raw = window.TRACKER_INBOX;
-      const list = Array.isArray(raw?.listeners)
-        ? raw.listeners
-        : (raw?.port && raw?.token ? [raw] : []);
-      resolve(list.filter((entry) => entry && entry.port && entry.token));
-    }, () => resolve([]));
-  });
-}
-
-async function probeInbox({ verify = true, notify = true } = {}) {
-  const raw = await loadInboxScript();
-  const alive = [];
-  if (verify) {
-    const checks = await Promise.all(raw.map(async (entry) => (await verifyEntry(entry) ? entry : null)));
-    for (const entry of checks) if (entry) alive.push(entry);
-  } else {
-    for (const entry of raw) if (!deadListeners.has(listenerKey(entry))) alive.push(entry);
-  }
-  listeners = alive;
-  inbox = listeners.at(-1) || null;
-  const sig = listeners.map(listenerKey).join(",");
-  if (sig !== inboxSig) {
-    inboxSig = sig;
-    if (notify) syncInboxUi();
-  }
-  return listeners;
-}
-
-async function postToListener(payload, preferredThread) {
-  let candidates = orderedListeners(preferredThread);
-  if (!candidates.length) {
-    await probeInbox({ verify: false, notify: false });
-    candidates = orderedListeners(preferredThread);
-  }
-  if (!candidates.length) return { ok: false, away: true };
-  let retriedFresh = false;
-  while (candidates.length) {
-    const target = candidates.shift();
-    try {
-      const response = await fetch(`http://127.0.0.1:${target.port}/`, {
-        method: "POST",
-        body: JSON.stringify({ token: target.token, ...payload }),
-        signal: AbortSignal.timeout(4000),
-      });
-      if (response.ok) {
-        const k = listenerKey(target);
-        listeners = listeners.filter((entry) => listenerKey(entry) !== k);
-        verifiedListeners.delete(k);
-        inbox = listeners.at(-1) || null;
-        inboxSig = listeners.map(listenerKey).join(",");
-        window.TRACKER_INBOX = null;
-        return { ok: true, response };
-      }
-      if (response.status === 403) {
-        deadListeners.add(listenerKey(target));
-      } else {
-        const err = (await response.json().catch(() => ({}))).error || response.status;
-        return { ok: false, error: err };
-      }
-    } catch {
-      deadListeners.add(listenerKey(target));
-      verifiedListeners.delete(listenerKey(target));
-    }
-    if (!candidates.length && !retriedFresh) {
-      retriedFresh = true;
-      await probeInbox({ verify: false, notify: false });
-      candidates = orderedListeners(preferredThread);
-    }
-  }
-  listeners = [];
-  inbox = null;
-  inboxSig = "";
-  return { ok: false, away: true };
-}
-
-async function sendAction(action, label, preferredThread) {
+async function sendAction(action, label) {
   if (ui.sending) return;
   const showToast = (msg) => { ui.toast = msg; ui.sending = false; render(); };
   ui.sending = true;
-  const result = await postToListener({ action }, preferredThread);
-  if (result.away) return showToast("Agent is not listening yet. Start track.mjs watch to enable one-click steering.");
+  const result = await postHubAction({ action });
+  if (result.away) return showToast("Hub offline. Run track.mjs serve (or any track command) to enable live clicks.");
   if (!result.ok) return showToast(`Action refused (${result.error}).`);
   ui.nudgeId = null;
-  showToast(`Sent to agent: ${label}`);
-  refresh();
+  showToast(`Saved & queued for agent: ${label}`);
+  await fetchActiveRepo();
 }
 
 function actionBar(task, tasks) {
   const closed = CLOSED.has(task.status);
   if (closed || task.status === "pruned") return null;
-  const online = Boolean(inbox);
+  const online = hubConnected && Boolean(activeSlug);
+  const queued = Boolean(state?.pendingByTask?.has(task.id));
   const blocked = isBlocked(task, tasks);
   const mk = (label, onClick, primary = false) => {
     const btn = el("button", `act-btn${primary ? " primary" : ""}${online ? "" : " off"}`, label);
-    btn.title = online ? `${label} (sends immediately to agent)` : "Requires agent running track.mjs watch";
+    btn.title = online ? `${label} (saves durably and queues for agent)` : "Hub offline; run track.mjs serve to enable";
     btn.onclick = (event) => { event.stopPropagation(); onClick(); };
     return btn;
   };
   const buttons = [];
   if (task.kind === "wish") {
     buttons.push(
-      mk("Promote to Next", () => sendAction({ type: "promote", id: task.id }, `promoted "${task.title}"`, task.thread), true),
-      mk("Prune", () => sendAction({ type: "prune", id: task.id }, `pruned "${task.title}"`, task.thread)),
+      mk("Promote to Next", () => sendAction({ type: "promote", id: task.id }, `promoted "${task.title}"`), true),
+      mk("Prune", () => sendAction({ type: "prune", id: task.id }, `pruned "${task.title}"`)),
     );
   } else {
-    if (task.status === "working") buttons.push(mk("Pause", () => sendAction({ type: "pause", id: task.id }, `paused "${task.title}"`, task.thread)));
-    else if (blocked) buttons.push(mk("Wake now", () => sendAction({ type: "wake", id: task.id }, `woke "${task.title}"`, task.thread), true));
-    else buttons.push(mk("Resume", () => sendAction({ type: "resume", id: task.id }, `resumed "${task.title}"`, task.thread)));
-    buttons.push(mk("Snooze +1d", () => sendAction({ type: "snooze", id: task.id, until: tomorrowIso() }, `snoozed "${task.title}" until tomorrow`, task.thread)));
+    if (task.status === "working") buttons.push(mk("Pause", () => sendAction({ type: "pause", id: task.id }, `paused "${task.title}"`)));
+    else if (blocked) buttons.push(mk("Wake now", () => sendAction({ type: "wake", id: task.id }, `woke "${task.title}"`), true));
+    else buttons.push(mk("Resume", () => sendAction({ type: "resume", id: task.id }, `resumed "${task.title}"`)));
+    buttons.push(mk("Snooze +1d", () => sendAction({ type: "snooze", id: task.id, until: tomorrowIso() }, `snoozed "${task.title}" until tomorrow`)));
     buttons.push(mk("Steer...", () => { ui.nudgeId = ui.nudgeId === task.id ? null : task.id; render(); }));
   }
+  const statusText = queued
+    ? "⏳ queued for agent"
+    : (online ? "● hub live" : "hub offline");
   const bar = el("div", "act-bar", ...buttons,
-    el("span", `act-state${online ? " on" : ""}`, online ? `● ${listeners.length > 1 ? `${listeners.length} agents live` : "controls live"}` : "controls offline"));
+    el("span", `act-state${online && !queued ? " on" : ""}`, statusText));
 
   if (ui.nudgeId !== task.id) return bar;
   const input = el("input", "nudge-input");
@@ -1804,7 +2278,7 @@ function actionBar(task, tasks) {
   input.onclick = (event) => event.stopPropagation();
   const sendBtn = mk("Send", () => {
     const text = input.value.trim();
-    if (text) sendAction({ type: "nudge", id: task.id, text }, `steered "${task.title}"`, task.thread);
+    if (text) sendAction({ type: "nudge", id: task.id, text }, `steered "${task.title}"`);
   }, true);
   input.onkeydown = (event) => {
     event.stopPropagation();
@@ -1820,9 +2294,10 @@ function detail(task, tasks) {
   const box = el("div", "detail");
   box.onclick = (event) => event.stopPropagation();
 
+  const totalLog = task.logCount || task.log.length;
   const tabs = [
     ["summary", "Summary"],
-    ["log", `Log (${task.log.length})`],
+    ["log", `Log (${totalLog})`],
     ["details", "Details"],
   ];
   const barRow = el("div", "detail-tabs", ...tabs.map(([id, label]) => {
@@ -1842,10 +2317,11 @@ function detail(task, tasks) {
     let any = false;
     if (task.desc) { box.append(el("div", "desc", task.desc)); any = true; }
     if (task.img) {
+      const src = mediaUrl(task.img);
       const full = el("img", "detail-img");
-      full.src = task.img;
+      full.src = src;
       full.alt = task.caption || task.title;
-      full.onclick = (event) => { event.stopPropagation(); openLightbox(task.img, task.caption || task.title); };
+      full.onclick = (event) => { event.stopPropagation(); openLightbox(src, task.caption || task.title); };
       box.append(full);
       any = true;
     }
@@ -1899,6 +2375,9 @@ function detail(task, tasks) {
         event.status ? dot(event.status) : el("span", "dot", "·"),
         el("span", "dlog-text", mainText, extraMeta ? el("span", "dlog-meta", extraMeta) : null)));
     }
+    if (totalLog > task.log.length) {
+      logList.append(el("div", "footnote", `Showing latest ${task.log.length} of ${totalLog} updates.`));
+    }
     box.append(logList);
     return box;
   }
@@ -1947,9 +2426,11 @@ function branch(task, tasks) {
       ? tone(el("span", `pill s-${task.status}`, pillText), task.status)
       : (closed && task.status === "dropped" ? tone(el("span", "pill s-dropped", "dropped"), "dropped") : null));
 
+  const queued = Boolean(state?.pendingByTask?.has(task.id));
   const right = el("span", "node-right",
     task.model ? badge(task.model) : null,
     took(task) ? el("span", "", took(task)) : null,
+    queued ? el("span", "pill s-queued", "queued for agent") : null,
     pill);
 
   const top = el("div", "node-top",
@@ -2053,6 +2534,7 @@ function renderWishlist(wishes, tasks) {
 function story(event, known) {
   if (event.project) return `tracker started for ${event.project}`;
   if (event.about != null) return "updated project description";
+  if (event.ack) return "agent received queued update";
   const parts = [];
   if (!known.has(event.id)) {
     parts.push(event.kind === "wish" ? "added to wishlist" : (event.parent ? `added under ${event.parent}` : "added"));
@@ -2062,6 +2544,7 @@ function story(event, known) {
   } else if (event.status) {
     parts.push(`is now ${LABEL[event.status] || event.status}`);
   }
+  if (event.steer?.type) parts.push(`owner ${event.steer.type}`);
   if (event.ask) parts.push(`asks: ${event.ask.question}`);
   if (event.answer) parts.push(`answered: ${said(event.answer)}`);
   if (event.progress != null) parts.push(`${event.progress}%`);
@@ -2075,7 +2558,7 @@ function said(answer) {
 }
 
 function key(task) {
-  return `${task.id}\n${task.ask.question}`;
+  return `${activeSlug || location.pathname}\n${task.id}\n${task.ask.question}`;
 }
 
 function keep() {
@@ -2104,14 +2587,16 @@ function replies(tasks) {
 
 function go(index) {
   clearTimeout(ui.beat);
-  const open = questions(fold(data.events).tasks);
+  if (!state) return;
+  const open = questions(state.tasks);
   const task = open[Math.min(Math.max(index, 0), open.length - 1)];
   if (task) { ui.at = task.id; render(); }
 }
 
 function advance() {
   clearTimeout(ui.beat);
-  const open = questions(fold(data.events).tasks);
+  if (!state) return;
+  const open = questions(state.tasks);
   if (open.every(reply)) return send();
   const from = current(open);
   ui.at = [...open.slice(from + 1), ...open.slice(0, from)].find((task) => !reply(task))?.id ?? ui.at;
@@ -2130,7 +2615,7 @@ function choose(task, option) {
 }
 
 function sendLabel(n) {
-  return `Send answers (${n})${inbox ? "" : " · agent not listening yet"}`;
+  return `Send answers (${n})${hubConnected ? "" : " · hub offline"}`;
 }
 
 function explain(desc) {
@@ -2168,7 +2653,7 @@ function question(task, title) {
     drafts[key(task)] = { ...draft(), text: input.value };
     keep();
     ui.said = "";
-    const n = replies(fold(data.events).tasks).length;
+    const n = state ? replies(state.tasks).length : 0;
     const button = document.getElementById("send");
     if (button) {
       button.hidden = !n;
@@ -2187,22 +2672,22 @@ function question(task, title) {
 
 async function send() {
   clearTimeout(ui.beat);
-  const tasks = fold(data.events).tasks;
+  if (!state) return;
+  const tasks = state.tasks;
   const answers = replies(tasks);
   if (!answers.length || ui.sending) return;
   const all = answers.length === questions(tasks).length;
   const tell = (text) => { ui.said = text; ui.sending = false; document.activeElement?.blur(); render(); };
-  const away = "The agent is not listening; your answers are kept here.";
+  const away = "Hub is offline; your answers are kept here. Run track.mjs serve to reconnect.";
   ui.sending = true;
-  const preferredThread = tasks.get(answers[0].id)?.thread;
-  const result = await postToListener({ answers }, preferredThread);
+  const result = await postHubAction({ answers });
   if (result.away) return tell(away);
   if (!result.ok) return tell(`Refused (${result.error}); answers kept here.`);
   for (const task of tasks.values()) if (answers.some((each) => each.id === task.id)) delete drafts[key(task)];
   keep();
   ui.at = null;
-  tell(`${all ? "All answered, " : ""}${answers.length} sent to the agent.`);
-  refresh();
+  tell(`${all ? "All answered, " : ""}${answers.length} saved & queued for agent.`);
+  await fetchActiveRepo();
 }
 
 function clip(text, max) {
@@ -2327,20 +2812,374 @@ function renderFlowMap(roots, tasks) {
   return out;
 }
 
+function sortedRepos() {
+  return [...repoList].sort((a, b) => {
+    const askDiff = (b.waiting || 0) - (a.waiting || 0);
+    if (askDiff) return askDiff;
+    const stallDiff = (b.stalled || 0) - (a.stalled || 0);
+    if (stallDiff) return stallDiff;
+    const workDiff = (b.working || 0) - (a.working || 0);
+    if (workDiff) return workDiff;
+    return (b.lastTs || "").localeCompare(a.lastTs || "");
+  });
+}
+
+function repoStatusPills(r) {
+  const questionsN = r.waiting || 0;
+  const stalledN = r.stalled || 0;
+  const alerts = questionsN + stalledN;
+  const pills = [];
+  if (r.pendingCount) pills.push(el("span", "pill s-queued", `${r.pendingCount} queued`));
+  if (questionsN) pills.push(el("span", "pill s-waiting", `${questionsN} ${questionsN === 1 ? "question" : "questions"}`));
+  if (stalledN) pills.push(el("span", "pill s-stalled", `${stalledN} stalled`));
+  if (!alerts && r.working) pills.push(el("span", "pill s-working", `${r.working} working`));
+  if (!alerts && !r.working) pills.push(el("span", "pill s-done", "all clear"));
+  return pills;
+}
+
+function repoDotClass(r) {
+  const alerts = (r.waiting || 0) + (r.stalled || 0);
+  if (alerts) return "waiting";
+  if (r.working) return "working";
+  return r.done === r.total && r.total > 0 ? "" : "quiet";
+}
+
+function filteredMenuRepos() {
+  const q = ui.menuQuery;
+  return sortedRepos().filter((r) => {
+    if (!q) return true;
+    const hay = [r.name, r.slug, r.about, ...(r.highlights || []).map((h) => `${h.title} ${h.text}`)].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function positionRepoMenu() {
+  const menu = document.getElementById("repo-menu");
+  const trigger = document.getElementById("repo-trigger");
+  if (!menu || !trigger || menu.hidden) return;
+  const rect = trigger.getBoundingClientRect();
+  const maxLeft = Math.max(12, window.innerWidth - menu.offsetWidth - 12);
+  menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+  menu.style.left = `${Math.round(Math.min(Math.max(12, rect.left), maxLeft))}px`;
+}
+
+function closeRepoMenu() {
+  if (!ui.menuOpen) return;
+  ui.menuOpen = false;
+  ui.menuQuery = "";
+  ui.menuIdx = -1;
+  syncRepoPicker();
+}
+
+function renderRepoMenu() {
+  const menu = document.getElementById("repo-menu");
+  const trigger = document.getElementById("repo-trigger");
+  if (!menu || !trigger) return;
+  trigger.setAttribute("aria-expanded", String(ui.menuOpen));
+  if (!ui.menuOpen || !hubConnected || !repoList.length) {
+    menu.hidden = true;
+    return;
+  }
+  menu.hidden = false;
+
+  const list = filteredMenuRepos();
+  if (ui.menuIdx >= list.length) ui.menuIdx = list.length - 1;
+
+  const nodes = [];
+  if (repoList.length >= 4) {
+    const inp = el("input", "rm-search");
+    inp.type = "search";
+    inp.placeholder = "Filter projects...";
+    inp.value = ui.menuQuery;
+    inp.autocomplete = "off";
+    inp.spellcheck = false;
+    inp.oninput = () => {
+      ui.menuQuery = inp.value.trim().toLowerCase();
+      ui.menuIdx = 0;
+      renderRepoMenu();
+      const fresh = menu.querySelector(".rm-search");
+      if (fresh) { fresh.focus(); fresh.setSelectionRange(fresh.value.length, fresh.value.length); }
+    };
+    inp.onkeydown = (event) => {
+      if (event.key === "Escape") { event.preventDefault(); closeRepoMenu(); trigger.focus(); }
+      else if (event.key === "ArrowDown") { event.preventDefault(); ui.menuIdx = Math.min(list.length - 1, ui.menuIdx + 1); renderRepoMenu(); menu.querySelector(".rm-search")?.focus(); }
+      else if (event.key === "ArrowUp") { event.preventDefault(); ui.menuIdx = Math.max(0, ui.menuIdx - 1); renderRepoMenu(); menu.querySelector(".rm-search")?.focus(); }
+      else if (event.key === "Enter" && list.length) {
+        event.preventDefault();
+        const chosen = list[Math.max(0, ui.menuIdx)];
+        if (chosen) { closeRepoMenu(); selectRepo(chosen.slug); }
+      }
+    };
+    nodes.push(el("div", "rm-head", inp));
+  }
+
+  const rows = list.map((r, idx) => {
+    const isCur = ui.viewMode === "repo" && r.slug === activeSlug;
+    const pct = r.total ? Math.round((r.done / r.total) * 100) : 0;
+    const h = Array.isArray(r.highlights) ? r.highlights[0] : null;
+    let subNode = null;
+    if (h) {
+      const cls = h.kind === "ask" ? "is-ask" : (h.kind === "working" ? "is-working" : "");
+      const tag = h.kind === "ask" ? "◷ Ask" : (h.kind === "stalled" ? "◷ Stalled" : "▶ Active");
+      const extra = h.kind === "working" && r.working > 1 ? ` (+${r.working - 1} more)` : "";
+      const text = h.kind === "ask" && h.text ? `${h.title}: ${h.text}` : `${h.title}${extra}`;
+      subNode = el("div", `rm-sub ${cls}`, el("span", "rm-sub-tag", tag), text);
+    }
+    const metaBits = [`${r.done}/${r.total} done`];
+    if (r.blocked) metaBits.push(`${r.blocked} blocked`);
+    if (r.wishes) metaBits.push(`${r.wishes} ${r.wishes === 1 ? "wish" : "wishes"}`);
+    if (r.tokens) metaBits.push(`${count(r.tokens)} tok`);
+    const fill = el("i");
+    fill.style.width = `${pct}%`;
+
+    const row = el("button", `rm-row${isCur ? " is-current" : ""}${r.waiting ? " has-ask" : ""}${idx === ui.menuIdx ? " kb" : ""}`,
+      el("div", "rm-top",
+        el("span", "rm-name-wrap",
+          el("span", `ov-dot ${repoDotClass(r)}`),
+          el("span", "rm-name", r.name),
+          isCur ? el("span", "rm-check", "✓") : null),
+        el("span", "node-right", ...repoStatusPills(r))),
+      r.about ? el("div", "rm-about", r.about) : null,
+      subNode,
+      el("div", "rm-foot",
+        el("span", "ov-bar", fill),
+        el("span", "ov-meta", metaBits.join(" · ")),
+        r.lastTs ? el("span", "ov-ago", ago(Date.now() - Date.parse(r.lastTs))) : null));
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(isCur));
+    row.onclick = () => { closeRepoMenu(); selectRepo(r.slug); };
+    return row;
+  });
+
+  nodes.push(el("div", "rm-list", ...(rows.length ? rows : [el("div", "empty", "No matching projects.")])));
+
+  const totalQ = repoList.reduce((s, r) => s + (r.waiting || 0), 0);
+  const totalW = repoList.reduce((s, r) => s + (r.working || 0), 0);
+  const metaSummary = [totalQ ? `${totalQ} ${totalQ === 1 ? "question" : "questions"}` : null, `${totalW} working`].filter(Boolean).join(" · ");
+  const bottom = el("button", "rm-bottom",
+    el("span", "", `← All repos overview (${repoList.length})`),
+    el("span", "rm-bottom-meta", metaSummary));
+  bottom.onclick = () => { closeRepoMenu(); openOverview(); };
+  nodes.push(bottom);
+
+  menu.replaceChildren(...nodes);
+  positionRepoMenu();
+}
+
+function syncRepoPicker() {
+  const back = document.getElementById("back-home");
+  const wrap = document.getElementById("repo-switcher");
+  const trigger = document.getElementById("repo-trigger");
+  const h1 = document.getElementById("project-name");
+  if (!wrap || !trigger || !h1 || !back) return;
+  const multi = hubConnected && repoList.length > 0;
+  if (ui.viewMode === "overview") {
+    back.hidden = true;
+    wrap.hidden = true;
+    h1.hidden = false;
+    h1.textContent = "Work tracker";
+    ui.menuOpen = false;
+    renderRepoMenu();
+    return;
+  }
+  back.hidden = !multi;
+  if (!multi || repoList.length < 2) {
+    wrap.hidden = true;
+    h1.hidden = false;
+    ui.menuOpen = false;
+    renderRepoMenu();
+    return;
+  }
+  wrap.hidden = false;
+  h1.hidden = true;
+  const cur = repoList.find((r) => r.slug === activeSlug) || { name: data?.name || activeSlug || "Project", waiting: 0, stalled: 0, working: 0 };
+  const otherAlerts = repoList.filter((r) => r.slug !== activeSlug).reduce((s, r) => s + (r.waiting || 0) + (r.stalled || 0), 0);
+  const ownAlerts = (cur.waiting || 0) + (cur.stalled || 0);
+  const badgeText = otherAlerts ? `+${otherAlerts}!` : (ownAlerts ? `${ownAlerts}!` : null);
+  trigger.replaceChildren(...[
+    el("span", `ov-dot ${repoDotClass(cur)}`),
+    el("span", "repo-trigger-name", cur.name),
+    badgeText ? el("span", "repo-trigger-badge", badgeText) : null,
+    el("span", "repo-trigger-caret", "▾"),
+  ].filter(Boolean));
+  trigger.title = otherAlerts ? `${otherAlerts} alert(s) in other repos · click to switch` : "Switch tracked project";
+  renderRepoMenu();
+}
+
+function repoCard(r) {
+  const questionsN = r.waiting || 0;
+  const pct = r.total ? Math.round((r.done / r.total) * 100) : 0;
+  const pills = repoStatusPills(r);
+
+  const hlList = Array.isArray(r.highlights) ? r.highlights : [];
+  const hlNodes = hlList.map((h) => {
+    const cls = h.kind === "ask" ? "is-ask" : (h.kind === "working" ? "is-working" : "");
+    const tag = h.kind === "ask" ? "◷ Ask" : (h.kind === "stalled" ? "◷ Stalled" : "▶ Active");
+    const extra = h.kind === "working" && r.working > 1 ? ` (+${r.working - 1} more)` : "";
+    const text = h.kind === "ask" && h.text ? `${h.title}: ${h.text}` : `${h.title}${extra}`;
+    return el("div", `ov-hl ${cls}`, el("span", "ov-hl-tag", tag), el("span", "ov-hl-text", text));
+  });
+
+  const metaBits = [`${r.done}/${r.total} done`];
+  if (r.blocked) metaBits.push(`${r.blocked} blocked`);
+  if (r.wishes) metaBits.push(`${r.wishes} ${r.wishes === 1 ? "wish" : "wishes"}`);
+  if (r.tokens) metaBits.push(`${count(r.tokens)} tok`);
+
+  const fill = el("i");
+  fill.style.width = `${pct}%`;
+  const card = el("button", `ov-card${questionsN ? " has-ask" : ""}`,
+    el("div", "ov-top",
+      el("span", "ov-name-wrap", el("span", `ov-dot ${repoDotClass(r)}`), el("span", "ov-title", r.name)),
+      el("span", "node-right", ...pills, el("span", "ov-chev", "›"))),
+    r.about ? el("div", "ov-about", r.about) : null,
+    hlNodes.length ? el("div", "ov-highlights", ...hlNodes) : null,
+    el("div", "ov-foot",
+      el("span", "ov-bar", fill),
+      el("span", "ov-meta", metaBits.join(" · ")),
+      r.lastTs ? el("span", "ov-ago", ago(Date.now() - Date.parse(r.lastTs))) : null));
+  card.onclick = () => selectRepo(r.slug);
+  return card;
+}
+
+function renderOverview() {
+  const sorted = sortedRepos();
+  const totalQuestions = sorted.reduce((s, r) => s + (r.waiting || 0), 0);
+  const totalStalled = sorted.reduce((s, r) => s + (r.stalled || 0), 0);
+  const totalAlerts = totalQuestions + totalStalled;
+  const totalWorking = sorted.reduce((s, r) => s + (r.working || 0), 0);
+  const totalTok = sorted.reduce((s, r) => s + (r.tokens || 0), 0);
+  const totalPending = sorted.reduce((s, r) => s + (r.pendingCount || 0), 0);
+  const attentionCount = sorted.filter((r) => (r.waiting || 0) + (r.stalled || 0) > 0).length;
+  const runningCount = sorted.filter((r) => (r.working || 0) > 0).length;
+
+  document.title = `${totalAlerts ? `(${totalAlerts}) ` : ""}Work tracker`;
+  const alertParts = [];
+  if (totalQuestions) alertParts.push(`${totalQuestions} ${totalQuestions === 1 ? "question" : "questions"}`);
+  if (totalStalled) alertParts.push(`${totalStalled} stalled`);
+  const statParts = [`${totalWorking} working`];
+  if (totalPending) statParts.push(`${totalPending} queued`);
+  if (totalTok) statParts.push(`${count(totalTok)} tok`);
+
+  const summary = el("div", `ov-summary${totalAlerts ? " has-alert" : ""}`,
+    el("span", "ov-headline", totalAlerts
+      ? `${GLYPH.waiting} ${alertParts.join(" · ")} across ${sorted.length} repos`
+      : el("span", "calm-ok", `✓ All clear across ${sorted.length} repos`)),
+    el("span", "ov-stats", statParts.join(" · ")));
+
+  const filterBtn = (id, label) => {
+    const btn = el("button", ui.ovFilter === id ? "on" : "", label);
+    btn.onclick = () => { ui.ovFilter = id; render(); };
+    return btn;
+  };
+  const filterInput = el("input");
+  filterInput.type = "search";
+  filterInput.placeholder = "/ filter";
+  filterInput.value = ui.ovQuery;
+  filterInput.autocomplete = "off";
+  filterInput.spellcheck = false;
+  filterInput.oninput = () => {
+    ui.ovQuery = filterInput.value.trim().toLowerCase();
+    render();
+    const freshInput = document.querySelector(".ov-toolbar input");
+    if (freshInput) { freshInput.focus(); freshInput.setSelectionRange(freshInput.value.length, freshInput.value.length); }
+  };
+  const toolbar = sorted.length > 1 ? el("div", "ov-toolbar",
+    filterBtn("all", `All (${sorted.length})`),
+    attentionCount ? filterBtn("attention", `Needs eye (${attentionCount})`) : null,
+    runningCount ? filterBtn("running", `Running (${runningCount})`) : null,
+    filterInput) : null;
+
+  const filtered = sorted.filter((r) => {
+    if (ui.ovFilter === "attention" && !((r.waiting || 0) + (r.stalled || 0))) return false;
+    if (ui.ovFilter === "running" && !(r.working || 0)) return false;
+    if (ui.ovQuery) {
+      const hay = [r.name, r.slug, r.about, ...(r.highlights || []).map((h) => `${h.title} ${h.text}`)].join(" ").toLowerCase();
+      if (!hay.includes(ui.ovQuery)) return false;
+    }
+    return true;
+  });
+
+  const sections = [];
+  if (!filtered.length) {
+    sections.push(el("div", "empty", sorted.length ? "No repos match this filter." : "No tracked repositories registered yet."));
+  } else if (ui.ovFilter !== "all" || ui.ovQuery) {
+    sections.push(el("div", "ov-list", ...filtered.map(repoCard)));
+  } else {
+    const needsEye = filtered.filter((r) => (r.waiting || 0) + (r.stalled || 0) > 0);
+    const active = filtered.filter((r) => !((r.waiting || 0) + (r.stalled || 0)) && (r.working || 0) > 0);
+    const quiet = filtered.filter((r) => !((r.waiting || 0) + (r.stalled || 0)) && !(r.working || 0));
+    const groups = [
+      needsEye.length ? ["Needs your eye", needsEye] : null,
+      active.length ? ["Running", active] : null,
+      quiet.length ? ["Quiet", quiet] : null,
+    ].filter(Boolean);
+    for (const [label, list] of groups) {
+      if (groups.length > 1) sections.push(el("div", "ov-section", label));
+      sections.push(el("div", "ov-list", ...list.map(repoCard)));
+    }
+  }
+
+  return [summary, toolbar, ...sections].filter(Boolean);
+}
+
+async function loadOlderHistory() {
+  if (ui.loadingHistory || !hubConnected || !activeSlug || !state) return;
+  const before = ui.olderStart != null ? ui.olderStart : state.historyStart;
+  if (!(before > 0)) return;
+  ui.loadingHistory = true;
+  render();
+  try {
+    const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/history`, { before, limit: 100 }), {
+      headers: hubHeaders(),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const page = await res.json();
+      ui.olderEvents = [...(page.events || []), ...ui.olderEvents];
+      ui.olderStart = page.start ?? 0;
+    }
+  } catch {}
+  ui.loadingHistory = false;
+  render();
+}
+
 function render() {
   applySkin();
-  const { tasks, roots, wishes, spend, budgets } = fold(data.events);
+  syncRepoPicker();
+  const aboutEl = document.getElementById("project-about");
+  const summaryEl = document.getElementById("summary");
+  const tabsEl = document.getElementById("tabs");
+  const view = document.getElementById("view");
+
+  if (ui.viewMode === "overview") {
+    aboutEl.hidden = true;
+    summaryEl.hidden = true;
+    tabsEl.hidden = true;
+    stamp();
+    view.replaceChildren(...renderOverview());
+    return;
+  }
+
+  summaryEl.hidden = false;
+  tabsEl.hidden = false;
+  if (!data || !state) {
+    aboutEl.hidden = true;
+    summaryEl.replaceChildren();
+    view.replaceChildren(el("div", "empty", hubConnected ? "Loading tracker..." : "Waiting for tracker data..."));
+    stamp();
+    return;
+  }
+
+  const { tasks, roots, wishes, spend, budgets, pendingByTask } = state;
   const all = [...tasks.values()].filter((task) => task.kind !== "wish");
   const openWishes = wishes.filter((each) => each.status !== "pruned");
   const live = all.filter((task) => !task.kids.length && task.status !== "dropped");
   const done = live.filter((task) => task.status === "done").length;
-  const last = data.events.at(-1);
 
   document.getElementById("project-name").textContent = data.name;
-  const aboutEl = document.getElementById("project-about");
   aboutEl.textContent = data.about || "";
   aboutEl.hidden = !data.about;
-  document.getElementById("fresh").title = last ? `Last change ${when(last.ts)}` : "";
+  document.getElementById("fresh").title = state.lastTs ? `Last change ${when(state.lastTs)}` : "";
 
   const wishBtn = document.getElementById("tab-wishlist");
   wishBtn.replaceChildren(...["Wishlist", openWishes.length ? el("span", "nav-count", String(openWishes.length)) : null].filter(Boolean));
@@ -2400,8 +3239,8 @@ function render() {
   };
 
   const stallRow = ({ task, silent }) => {
-    const pauseBtn = el("button", `act-btn${inbox ? "" : " off"}`, "Pause");
-    pauseBtn.onclick = () => sendAction({ type: "pause", id: task.id }, `paused "${task.title}"`, task.thread);
+    const pauseBtn = el("button", `act-btn${hubConnected ? "" : " off"}`, "Pause");
+    pauseBtn.onclick = () => sendAction({ type: "pause", id: task.id }, `paused "${task.title}"`);
     const openBtn = el("button", "act-btn", "Steer");
     openBtn.onclick = () => {
       ui.tab = "tree";
@@ -2425,12 +3264,12 @@ function render() {
     ...stalled.map(stallRow),
     ...asks.filter((task) => !task.ask).map(jumpLine),
     open.length ? question(open[at], context(open[at])) : null,
-    ...answered.map((task) => el("div", "done", `${task.title}: ${said(task.answer)} (waiting on agent)`)),
+    ...answered.map((task) => el("div", "done", `${task.title}: ${said(task.answer)} (${pendingByTask.has(task.id) ? "queued for agent" : "received by agent"})`)),
     open.length ? sendButton : null,
     ui.said ? el("div", "said", ui.said) : null) : el("div", "calm-bar",
     el("span", "", el("span", "calm-ok", "✓ All clear"),
       by("working").length ? ` · ${by("working").length} running quietly · safe to ignore chat` : " · nothing needs you right now"),
-    inbox ? el("span", "live-ctl", el("i"), "controls live") : null);
+    hubConnected ? el("span", "live-ctl", el("i"), state.pending.length ? `${state.pending.length} queued` : "hub live") : null);
 
   const toast = ui.toast ? el("div", "toast",
     el("span", "", ui.toast),
@@ -2438,8 +3277,8 @@ function render() {
 
   const reported = Object.values(spend).reduce((sum, n) => sum + n, 0);
   const worked = all.reduce((sum, task) => sum + (task.kids.length ? 0 : elapsed(task) || 0), 0);
-  const sessions = window.TRACKER_USAGE?.rows ?? [];
-  const limits = window.TRACKER_USAGE?.limits ?? [];
+  const sessions = state.usage?.rows ?? [];
+  const limits = state.usage?.limits ?? [];
   const freshTok = (rows) => rows.reduce((sum, row) => sum + row.input + row.output, 0);
   const totalTok = freshTok(sessions) + reported;
   const costBtn = el("button", "spent", `${count(totalTok)} tok · ${span(worked)}`);
@@ -2447,7 +3286,7 @@ function render() {
   costBtn.onclick = () => { ui.tab = "spending"; render(); };
   chips.append(costBtn);
 
-  document.getElementById("summary").replaceChildren(...[
+  summaryEl.replaceChildren(...[
     el("div", "progress-row",
       el("div", "stack", ...["done", "working", "next"].map((status) => {
         const part = tone(el("i", status), status);
@@ -2463,7 +3302,6 @@ function render() {
   stamp();
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
-  const view = document.getElementById("view");
 
   if (ui.tab === "tree") {
     const items = list(roots, "", tasks);
@@ -2527,8 +3365,19 @@ function render() {
     return;
   }
 
+  // History tab: combines bounded recent events with any older pages fetched on demand.
+  const seenIdx = new Set();
+  const combined = [];
+  for (const ev of [...ui.olderEvents, ...state.recentEvents]) {
+    if (ev.ack) continue;
+    const keyIdx = ev.index ?? `${ev.ts}-${ev.id}`;
+    if (seenIdx.has(keyIdx)) continue;
+    seenIdx.add(keyIdx);
+    combined.push(ev);
+  }
   const known = new Set();
-  const entries = data.events.flatMap((event, index) => {
+  const entries = combined.flatMap((event) => {
+    const idx = event.index ?? event.ts;
     const task = tasks.get(event.id);
     const text = story(event, known);
     if (ui.query && ![task?.title, event.id, event.note, text].join(" ").toLowerCase().includes(ui.query)) return [];
@@ -2541,8 +3390,8 @@ function render() {
     const row = el("div", "row", t, event.status ? dot(event.status) : el("span"),
       el("div", "line", task ? el("span", "title", task.title) : null, task ? " " : null, text,
         event.note ? el("span", "note", event.note) : null), meta);
-    row.onclick = () => toggle(ui.events, index);
-    if (!ui.events.has(index)) return [{ ts: event.ts, nodes: [row] }];
+    row.onclick = () => toggle(ui.events, idx);
+    if (!ui.events.has(idx)) return [{ ts: event.ts, nodes: [row] }];
     const trail = [];
     for (let each = task; each; each = tasks.get(each.parent)) trail.unshift(each.title);
     const box = el("div", "detail", trail.length > 1 ? el("div", "mute", trail.join(" › ")) : null,
@@ -2562,6 +3411,19 @@ function render() {
     }
     rows.push(...entry.nodes);
   }
+  const oldestLoaded = ui.olderStart != null ? ui.olderStart : state.historyStart;
+  if (oldestLoaded > 0) {
+    if (hubConnected) {
+      const more = el("button", "load-more", ui.loadingHistory
+        ? "Loading older history..."
+        : `Load older history (${oldestLoaded} earlier events on disk)`);
+      more.disabled = ui.loadingHistory;
+      more.onclick = loadOlderHistory;
+      rows.push(more);
+    } else {
+      rows.push(el("div", "footnote", `Showing latest ${state.recentEvents.length} of ${state.totalEvents} events (start hub for older history).`));
+    }
+  }
   view.replaceChildren(...(rows.length ? rows : [el("div", "empty", "Nothing matches.")]));
 }
 
@@ -2570,6 +3432,29 @@ document.getElementById("skin").onchange = (event) => {
   try { localStorage.setItem(SKIN_KEY, ui.skin); } catch {}
   applySkin();
 };
+document.getElementById("back-home").onclick = () => { closeRepoMenu(); openOverview(); };
+document.getElementById("repo-trigger").onclick = (event) => {
+  event.stopPropagation();
+  ui.menuOpen = !ui.menuOpen;
+  ui.menuQuery = "";
+  ui.menuIdx = -1;
+  renderRepoMenu();
+  if (ui.menuOpen) {
+    fetchRepoList().then(() => { if (ui.menuOpen) renderRepoMenu(); });
+    setTimeout(() => document.querySelector("#repo-menu .rm-search")?.focus(), 0);
+  }
+};
+document.addEventListener("click", (event) => {
+  if (!ui.menuOpen) return;
+  if (!event.target.closest("#repo-menu, #repo-switcher")) closeRepoMenu();
+});
+window.addEventListener("resize", positionRepoMenu);
+window.addEventListener("popstate", () => {
+  closeRepoMenu();
+  const slug = new URLSearchParams(location.search).get("repo");
+  if (slug) selectRepo(slug, { push: false });
+  else openOverview({ push: false });
+});
 document.getElementById("lightbox-close").onclick = closeLightbox;
 document.getElementById("lightbox").onclick = (event) => {
   if (event.target.id === "lightbox") closeLightbox();
@@ -2581,10 +3466,17 @@ for (const button of document.querySelectorAll("nav button")) {
 const search = document.getElementById("search");
 search.oninput = () => { ui.query = search.value.trim().toLowerCase(); render(); };
 document.onkeydown = (event) => {
+  if (event.key === "Escape" && ui.menuOpen) { closeRepoMenu(); return; }
   if (event.key === "Escape" && !document.getElementById("lightbox").hidden) { closeLightbox(); return; }
-  if (document.activeElement?.matches("input, select") || event.metaKey || event.ctrlKey || event.altKey || !data) return;
-  if (event.key === "/") { event.preventDefault(); search.focus(); return; }
-  const open = questions(fold(data.events).tasks);
+  if (document.activeElement?.matches("input, select") || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === "/") {
+    event.preventDefault();
+    if (ui.viewMode === "overview") document.querySelector(".ov-toolbar input")?.focus();
+    else search.focus();
+    return;
+  }
+  if (!state || ui.viewMode !== "repo") return;
+  const open = questions(state.tasks);
   if (!open.length) return;
   const at = current(open);
   if (event.key === "ArrowLeft") go(at - 1);
@@ -2606,14 +3498,31 @@ function ago(ms) {
 function stamp() {
   const node = document.getElementById("fresh");
   const pulse = document.getElementById("pulse");
-  const last = data?.events.at(-1);
-  if (!node || !last) return;
-  const lost = Date.now() - read > STALE_MS;
-  node.className = `fresh${lost ? " stale" : ""}`;
-  pulse.className = `pulse${lost ? " stale" : ""}`;
-  node.textContent = lost ? `offline · last read ${ago(Date.now() - read)}` : `live · ${ago(Date.now() - new Date(last.ts))}`;
+  if (!node || !pulse) return;
+  if (ui.viewMode === "overview") {
+    node.className = `fresh${hubConnected ? "" : " stale"}`;
+    pulse.className = `pulse${hubConnected ? "" : " stale"}`;
+    node.textContent = hubConnected ? `${repoList.length} ${repoList.length === 1 ? "repo" : "repos"} · live` : "hub offline";
+    return;
+  }
+  const lastTs = state?.lastTs;
+  if (!lastTs) {
+    node.textContent = hubConnected ? "hub live" : "offline";
+    return;
+  }
+  const stale = !hubConnected && Date.now() - read > STALE_MS;
+  node.className = `fresh${hubConnected ? "" : " stale"}`;
+  pulse.className = `pulse${hubConnected ? "" : " stale"}`;
+  node.textContent = hubConnected
+    ? `live · ${ago(Date.now() - new Date(lastTs))}`
+    : (stale ? `offline · read-only` : `snapshot · ${ago(Date.now() - new Date(lastTs))}`);
 }
 setInterval(stamp, 1000);
+
+function safeRender() {
+  const typing = document.activeElement?.matches(".ask input, .nudge-input, .ov-toolbar input, .rm-search");
+  if (!window.getSelection().toString() && !typing) render();
+}
 
 function load(file, then, fail = () => {}) {
   const tag = document.createElement("script");
@@ -2623,19 +3532,185 @@ function load(file, then, fail = () => {}) {
   document.head.append(tag);
 }
 
-function refresh() {
-  load("usage.js", () => {});
-  probeInbox({ verify: true, notify: true });
-  load("events.js", () => {
-    data = window.TRACKER;
+async function fetchRepoList() {
+  if (!hubConfig) return false;
+  try {
+    const res = await fetch(hubUrl("/api/repos"), { headers: hubHeaders(), signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return false;
+    const body = await res.json();
+    repoList = Array.isArray(body.repos) ? body.repos : [];
+    hubConnected = true;
     read = Date.now();
-    const typing = document.activeElement?.matches(".ask input, .nudge-input");
-    if (!window.getSelection().toString() && !typing) render();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchActiveRepo() {
+  if (!hubConfig || !activeSlug) return false;
+  try {
+    const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}`), {
+      headers: hubHeaders(),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return false;
+    const snap = await res.json();
+    hubConnected = true;
+    setData(snap);
+    safeRender();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function connectStream() {
+  if (!hubConfig || !hubConfig.token) return;
+  const wantRepo = ui.viewMode === "overview" ? "" : (activeSlug || "");
+  const target = `${hubConfig.port}:${hubConfig.token}:${wantRepo}`;
+  if (sse && sseTarget === target && sse.readyState !== EventSource.CLOSED) return;
+  if (sse) { try { sse.close(); } catch {} sse = null; }
+  sseTarget = target;
+  const stream = new EventSource(hubUrl("/api/stream", { token: hubConfig.token, repo: wantRepo }));
+  sse = stream;
+  stream.addEventListener("hello", () => {
+    hubConnected = true;
+    read = Date.now();
+    stamp();
+  });
+  stream.addEventListener("update", async (event) => {
+    hubConnected = true;
+    try {
+      const msg = JSON.parse(event.data);
+      if (ui.viewMode === "overview") {
+        await fetchRepoList();
+        safeRender();
+      } else if (!msg.slug || msg.slug === activeSlug) {
+        if (data?.rev == null || msg.rev !== data.rev) await fetchActiveRepo();
+        fetchRepoList().then(syncRepoPicker);
+      }
+    } catch {
+      await fetchActiveRepo();
+    }
+  });
+  stream.addEventListener("repos", async () => {
+    await fetchRepoList();
+    if (ui.viewMode === "overview") safeRender();
+    else syncRepoPicker();
+  });
+  stream.onerror = () => {
+    hubConnected = false;
+    try { stream.close(); } catch {}
+    if (sse === stream) sse = null;
+    stamp();
+    scheduleReconnect();
+  };
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = 0;
+    if (hubConnected) return;
+    if (location.protocol === "file:") {
+      loadOfflineSnapshot(true);
+    } else if (hubConfig) {
+      const ok = await fetchRepoList();
+      if (ok) {
+        if (ui.viewMode === "repo" && activeSlug) await fetchActiveRepo();
+        connectStream();
+        safeRender();
+      } else {
+        scheduleReconnect();
+      }
+    }
+  }, OFFLINE_POLL_MS);
+}
+
+async function selectRepo(slug, { push = true } = {}) {
+  ui.viewMode = "repo";
+  activeSlug = slug;
+  ui.olderEvents = [];
+  ui.olderStart = null;
+  ui.events.clear();
+  ui.tasks.clear();
+  ui.at = null;
+  ui.said = "";
+  ui.toast = "";
+  if (push && location.protocol.startsWith("http")) {
+    const nextUrl = new URL(location.href);
+    nextUrl.searchParams.set("repo", slug);
+    history.pushState({ repo: slug }, "", nextUrl);
+  }
+  await fetchActiveRepo();
+  connectStream();
+  render();
+}
+
+async function openOverview({ push = true } = {}) {
+  ui.viewMode = "overview";
+  ui.toast = "";
+  if (push && location.protocol.startsWith("http")) {
+    const nextUrl = new URL(location.href);
+    nextUrl.searchParams.delete("repo");
+    history.pushState({ repo: null }, "", nextUrl);
+  }
+  await fetchRepoList();
+  connectStream();
+  render();
+}
+
+function loadOfflineSnapshot(tryHub = true) {
+  load("events.js", async () => {
+    if (window.TRACKER) {
+      setData(window.TRACKER);
+      safeRender();
+    }
+    if (tryHub && hubConfig) {
+      const ok = await fetchRepoList();
+      if (ok) {
+        if (activeSlug) await fetchActiveRepo();
+        connectStream();
+        safeRender();
+        return;
+      }
+    }
+    hubConnected = false;
+    stamp();
+    scheduleReconnect();
+  }, () => {
+    hubConnected = false;
+    stamp();
+    scheduleReconnect();
   });
 }
-applySkin();
-refresh();
-setInterval(refresh, REFRESH_MS);
+
+async function boot() {
+  applySkin();
+  if (window.TRACKER_HUB?.origin) {
+    hubConfig = window.TRACKER_HUB;
+    const ok = await fetchRepoList();
+    if (ok) {
+      if (activeSlug) {
+        ui.viewMode = "repo";
+        await fetchActiveRepo();
+      } else {
+        ui.viewMode = "overview";
+      }
+      connectStream();
+      render();
+      return;
+    }
+    scheduleReconnect();
+    render();
+    return;
+  }
+  // Opened as local .tracker/index.html (e.g. T3 Code file preview): render lean snapshot first, then upgrade to live hub.
+  ui.viewMode = "repo";
+  loadOfflineSnapshot(true);
+}
+boot();
 </script>
 </body>
 </html>
