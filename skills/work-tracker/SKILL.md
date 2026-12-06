@@ -39,6 +39,16 @@ T note data "Half of the chats processed" --progress 50
 T show                                                   # the tree as text
 ```
 
+`add`, `set` and `note` also take:
+
+| Flag | Use |
+|---|---|
+| `--desc "..."` | What the task entails, in one or two sentences. Set it when adding. |
+| `--agent NAME` | Who is doing it (you, a subagent, a remote runner). Set it when work starts. |
+| `--pr URL` | The pull request that delivered it. Set it when marking `done`. |
+
+Time is measured for you: from the first `working` to the status that ends it.
+
 | Status | Meaning |
 |---|---|
 | `planned` | Known, not scheduled |
@@ -62,9 +72,11 @@ T show                                                   # the tree as text
 
 ## What the page shows
 
-- Now, Next and Waiting on you.
-- The work tree: children hang from their parent like branches.
-  A parent shows how many of its leaf tasks are done.
-- The history, newest first.
+- A summary: percent done, progress bar and counts by status.
+- Work tree tab: status, agent, time taken and pull request on every line.
+  Runs of finished siblings fold into `[✓ n done]`; click to open them.
+  Click a task to read its description and notes.
+- History tab: every event, newest first.
+- A search box filters both tabs (press `/`).
 
 Tests: `python3 -m unittest test_track` inside `scripts/`.
