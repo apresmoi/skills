@@ -533,7 +533,7 @@ const main = async () => {
         if (await probe(r.url, token)) { url = r.url; console.error(`found runtime published ${r.started} (${r.gpu}) in ${d.repo}`); break; }
         await retireRuntime(d, r.file);
       }
-      if (!url) die(d.runtimes.length ? "connect: the published runtimes no longer answer (retired them). Start one: open the notebook and Run all, then connect again." : `connect: no runtime published in ${d.repo}. Start one: open the notebook, pick L4, Run all, wait ~2 min, then \`connect\` again.`, 1);
+      if (!url) die(d.runtimes.length ? "connect: the published runtimes no longer answer (retired them). Start one: node colab.mjs start, then connect again." : `connect: no runtime published in ${d.repo}. Start one: open the notebook, pick L4, Run all, wait ~2 min, then \`connect\` again.`, 1);
     }
     const session = { name: SESSION_NAME, url: url.replace(/\/+$/, ""), token, connected_at: new Date().toISOString() };
     await mkdir(SESSIONS_DIR, { recursive: true, mode: 0o700 });
@@ -585,7 +585,7 @@ const main = async () => {
     }
     const { workers } = await relayCall(relay, "/workers");
     if ("json" in opt) { console.log(JSON.stringify(workers, null, 2)); return; }
-    if (!workers.length) { console.log("no workers up. Start one: open the notebook in Colab and press play."); return; }
+    if (!workers.length) { console.log("no workers up. Start one: node colab.mjs start --gpu A100,L4"); return; }
     const clock = (s) => (s === null ? "?" : `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`);
     for (const w of workers) console.log([w.id.padEnd(18), w.state.padEnd(5), `left ${clock(w.lease_left_s)}`, (w.gpu?.name ?? "-").padEnd(12), `mem ${w.gpu?.memory_used ?? "?"} / ${w.gpu?.memory_total ?? "?"}`, `jobs ${w.jobs?.running ?? 0} running ${w.jobs?.queued ?? 0} queued`, `model ${w.vllm?.model ?? "-"}`, w.pending.length ? `pending ${w.pending.join(",")}` : "", w.url].filter(Boolean).join("  "));
     return;
