@@ -13,7 +13,7 @@ GLYPH = {
     "planned": "·", "next": "→", "working": "▶", "paused": "⏸",
     "waiting": "⏳", "stopped": "⏹", "dropped": "✗", "done": "✓",
 }
-FIELDS = ("title", "parent", "status", "progress", "note", "desc", "agent", "pr")
+FIELDS = ("title", "parent", "status", "progress", "note", "desc", "agent", "model", "pr")
 DIR = ".tracker"
 PAGE = Path(__file__).resolve().parent.parent / "assets" / "index.html"
 
@@ -43,11 +43,12 @@ def fold(events):
         task = tasks.setdefault(
             event["id"],
             {"id": event["id"], "title": event["id"], "parent": None, "status": "planned",
-             "progress": None, "note": None, "created": event["ts"]},
+             "progress": None, "note": None, "tokens": 0, "created": event["ts"]},
         )
         for field in FIELDS:
             if event.get(field) is not None:
                 task[field] = event[field]
+        task["tokens"] += event.get("tokens", 0)
         task["updated"] = event["ts"]
     return tasks
 
@@ -67,6 +68,15 @@ def append(tracker, **fields):
         history.write(json.dumps(event, ensure_ascii=False) + "\n")
     publish(tracker, read(tracker))
     return event
+
+
+def tokens(text):
+    """Read 1500, 12k or 1.2M as a token count."""
+    scale = {"k": 1_000, "m": 1_000_000}.get(text[-1].lower())
+    try:
+        return round(float(text[:-1]) * scale) if scale else int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a token count: {text}")
 
 
 def exclude(root):
@@ -153,7 +163,12 @@ def main():
     for command in (new, move, tell):
         command.add_argument("--desc", help="what the task entails")
         command.add_argument("--agent", help="who is doing it")
+        command.add_argument("--model", help="model doing it, e.g. claude-opus or provider:model")
+        command.add_argument("--tokens", type=tokens, help="tokens spent since the last report; adds up")
         command.add_argument("--pr", help="pull request that delivered it")
+    cap = commands.add_parser("budget", help="set a provider's token budget for the percent used")
+    cap.add_argument("provider")
+    cap.add_argument("tokens", type=tokens)
     commands.add_parser("show", help="print the task tree")
     args = parser.parse_args()
 
@@ -164,8 +179,10 @@ def main():
         print("ignored through .git/info/exclude" if ignored else "not a git repo, nothing to ignore")
         return
     tracker = find(here)
-    extra = {key: getattr(args, key, None) for key in ("desc", "agent", "pr")}
-    if args.command == "add":
+    extra = {key: getattr(args, key, None) for key in ("desc", "agent", "model", "pr", "tokens")}
+    if args.command == "budget":
+        append(tracker, budget={"provider": args.provider.lower(), "tokens": args.tokens})
+    elif args.command == "add":
         add(tracker, args.id, args.title, args.parent, args.status, note=args.note, **extra)
     elif args.command == "set":
         change(tracker, args.id, status=args.status, note=args.note, progress=args.progress, **extra)
