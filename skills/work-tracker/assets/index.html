@@ -6,73 +6,70 @@
 <title>Work tracker</title>
 <style>
   :root {
-    --bg: #f6f5f1; --card: #ffffff; --ink: #1c1b19; --mute: #77736b; --line: #dcd8cf;
-    --planned: #a8a39a; --next: #8250df; --working: #1f6feb; --paused: #9a6700;
-    --waiting: #bc4c00; --stopped: #57606a; --dropped: #cf222e; --done: #1a7f37;
+    --bg: #fbfaf7; --ink: #22211f; --mute: #8a867d; --line: #d9d5cb;
+    --planned: #a8a39a; --next: #7a4fd1; --working: #1f6feb; --paused: #9a6700;
+    --waiting: #bc4c00; --stopped: #57606a; --dropped: #c4333d; --done: #2a7d45;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #131312; --card: #1d1c1a; --ink: #eceae4; --mute: #98948b; --line: #35332f;
-      --planned: #6b675f; --next: #bc8cff; --working: #58a6ff; --paused: #d29922;
-      --waiting: #f0883e; --stopped: #8b949e; --dropped: #ff7b72; --done: #3fb950;
+      --bg: #0f0f0e; --ink: #d6d3cb; --mute: #77736b; --line: #2b2a27;
+      --planned: #5c5952; --next: #b08cf0; --working: #6aa9f5; --paused: #c9982e;
+      --waiting: #e08a4a; --stopped: #868d96; --dropped: #e5756d; --done: #57b26b;
     }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 28px 16px 64px; background: var(--bg); color: var(--ink);
-    font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    margin: 0; padding: 28px 20px 64px; background: var(--bg); color: var(--ink);
+    font: 12.5px/1.65 ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+    -webkit-font-smoothing: antialiased;
   }
-  main { max-width: 1040px; margin: 0 auto; }
-  h1 { font-size: 24px; margin: 0; letter-spacing: -0.01em; }
-  h2 { font-size: 12px; margin: 0 0 10px; color: var(--mute); text-transform: uppercase; letter-spacing: 0.08em; }
-  .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
-  .fresh { color: var(--mute); font-size: 13px; }
-  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
-  .bar i { display: block; height: 100%; background: var(--done); transition: width 0.4s; }
-  .overall { margin: 14px 0 8px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--mute); margin-bottom: 22px; }
-  .chips b { color: var(--ink); font-variant-numeric: tabular-nums; }
-  .dot {
-    display: inline-flex; align-items: center; justify-content: center; flex: none;
-    width: 20px; height: 20px; border-radius: 50%; font-size: 11px; line-height: 1;
-    color: var(--card); background: var(--tone);
+  main { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 13px; font-weight: 600; margin: 0; }
+  h2 {
+    display: flex; align-items: center; gap: 10px; margin: 0 0 6px;
+    font-size: 11px; font-weight: 400; color: var(--mute); letter-spacing: 0.06em; text-transform: lowercase;
   }
-  .focus { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 22px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .focus section { border-top: 3px solid var(--tone); }
-  .item { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; }
-  .item + .item { border-top: 1px solid var(--line); }
-  .empty { color: var(--mute); font-size: 13px; }
-  .tree { margin-bottom: 22px; overflow-x: auto; }
+  h2::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; }
+  .fresh { color: var(--mute); }
+  .bar { height: 1px; background: var(--line); }
+  .bar i { display: block; height: 1px; background: var(--done); box-shadow: 0 0 0 0.5px var(--done); transition: width 0.4s; }
+  .overall { margin: 10px 0 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0 16px; color: var(--mute); margin-bottom: 26px; }
+  .chips b { color: var(--ink); font-weight: 400; }
+  .dot { flex: none; width: 2ch; color: var(--tone); }
+  .focus { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px 28px; margin-bottom: 26px; }
+  .focus h2 { color: var(--tone); }
+  .item { display: flex; align-items: baseline; }
+  .empty { color: var(--mute); }
+  .tree { margin-bottom: 26px; overflow-x: auto; }
   ul { list-style: none; margin: 0; padding: 0; }
-  ul ul { margin-left: 9px; padding-left: 20px; border-left: 2px solid var(--line); }
+  ul ul { margin-left: 0.5ch; padding-left: 2.5ch; border-left: 1px solid var(--line); }
   li { position: relative; }
   ul ul > li::before {
-    content: ""; position: absolute; left: -20px; top: 16px; width: 16px; height: 2px; background: var(--line);
+    content: ""; position: absolute; left: -2.5ch; top: 0.85em; width: 1.8ch; height: 1px; background: var(--line);
   }
   ul ul > li:last-child::after {
-    content: ""; position: absolute; left: -22px; top: 18px; bottom: 0; width: 2px; background: var(--card);
+    content: ""; position: absolute; left: calc(-2.5ch - 1px); top: calc(0.85em + 1px); bottom: 0; width: 1px; background: var(--bg);
   }
-  .node { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; min-width: 260px; }
+  .node { display: flex; align-items: baseline; min-width: 260px; }
   .text { min-width: 0; flex: 1; }
-  .title { font-weight: 600; }
-  .id { color: var(--mute); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; margin-left: 6px; }
-  .note { color: var(--mute); font-size: 13px; }
-  .state { color: var(--tone); font-size: 12px; font-weight: 600; margin-left: 6px; }
-  .share { display: flex; align-items: center; gap: 8px; max-width: 220px; margin-top: 4px; font-size: 12px; color: var(--mute); }
+  .note { color: var(--mute); }
+  .node .note, .row .note { display: inline; margin-left: 1.5ch; }
+  .share { display: inline-flex; align-items: center; gap: 1ch; width: 16ch; margin-left: 1.5ch; color: var(--mute); vertical-align: baseline; }
   .share .bar { flex: 1; }
-  .closed > .node .title { font-weight: 400; color: var(--mute); }
-  .gone > .node .title { text-decoration: line-through; }
-  .row { display: grid; grid-template-columns: 118px 20px 1fr; gap: 8px; padding: 4px 0; font-size: 13px; align-items: start; }
-  .row time { color: var(--mute); font-variant-numeric: tabular-nums; }
-  .row + .row { border-top: 1px solid var(--line); }
-  @media (max-width: 520px) { .row { grid-template-columns: 20px 1fr; } .row time { grid-column: 2; } }
+  .closed > .node .title { color: var(--mute); }
+  .gone > .node .title { text-decoration: line-through; text-decoration-thickness: 1px; }
+  .row { display: grid; grid-template-columns: 19ch 2ch 1fr; align-items: baseline; }
+  .row time, .row .text { color: var(--mute); }
+  .row .title { color: var(--ink); }
+  @media (max-width: 520px) { .row { grid-template-columns: 2ch 1fr; } .row time { display: none; } }
 </style>
 </head>
 <body>
 <main id="page"></main>
 <script>
-const GLYPH = { planned: "·", next: "→", working: "▶", paused: "⏸", waiting: "⏳", stopped: "⏹", dropped: "✗", done: "✓" };
+const GLYPH = { planned: "·", next: "→", working: "▶\uFE0E", paused: "‖", waiting: "◷", stopped: "■", dropped: "✕", done: "✓" };
 const FOCUS = [["working", "Now"], ["next", "Next"], ["waiting", "Waiting on you"]];
 const REFRESH_MS = 3000;
 
@@ -136,12 +133,9 @@ function share(task) {
 }
 
 function branch(task) {
-  const tone = `var(--${task.status})`;
-  const state = el("span", "state", task.status);
-  state.style.setProperty("--tone", tone);
   const text = el("div", "text",
-    el("div", "", el("span", "title", task.title), el("span", "id", task.id), state),
-    task.note ? el("div", "note", task.note) : null);
+    el("span", "title", task.title), task.note ? el("span", "note", task.note) : null);
+  text.title = `${task.id} · ${task.status}`;
   const closed = task.status === "done" || task.status === "dropped";
   const part = closed ? null : share(task);
   if (part) {
@@ -181,7 +175,7 @@ function render(data) {
   }));
 
   const focus = el("div", "focus", ...FOCUS.map(([status, label]) => {
-    const box = el("section", "", el("h2", "", label));
+    const box = el("section", "", el("h2", "", label.toLowerCase()));
     box.style.setProperty("--tone", `var(--${status})`);
     const mine = all.filter((task) => task.status === status && !task.kids.some((kid) => kid.status === status));
     if (!mine.length) box.append(el("div", "empty", "Nothing here"));
@@ -197,7 +191,7 @@ function render(data) {
     const task = tasks.get(event.id);
     const line = el("div", "text",
       task ? el("span", "title", task.title) : null, task ? " " : null, story(event, known),
-      event.note ? el("div", "note", event.note) : null);
+      event.note ? el("span", "note", event.note) : null);
     return el("div", "row", el("time", "", when(event.ts)), event.status ? dot(event.status) : el("span"), line);
   }).reverse();
 
