@@ -304,7 +304,7 @@ export function scanWorktrees(root) {
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 2000,
       }).toString("utf8");
-      dirty = statusOut.split("\n").filter(Boolean).map((line) => {
+      dirty = statusOut.split("\n").filter(Boolean).slice(0, 400).map((line) => {
         const rawPath = line.slice(3).trim();
         const arrow = rawPath.indexOf(" -> ");
         return toPosix((arrow >= 0 ? rawPath.slice(arrow + 4) : rawPath).replace(/^"|"$/g, ""));
@@ -503,6 +503,108 @@ const PROVIDER_LABEL = {
   deepseek: "DeepSeek",
 };
 
+function buildActivityMaps(root, worktrees, heartbeats = [], workingTasks = []) {
+  // Check worktree paths longest-first so nested worktrees like `<root>/.worktrees/<name>/...` strip their worktree prefix before `<root>`.
+  const wtPaths = [...(worktrees || [])]
+    .map((wt) => {
+      let real = wt.path;
+      try { real = fs.realpathSync(wt.path); } catch {}
+      return { raw: wt.path, real };
+    })
+    .flatMap((w) => (w.raw === w.real ? [w.raw] : [w.raw, w.real]))
+    .sort((a, b) => b.length - a.length);
+
+  const subRepoPrefixForWorktree = (wtDir) => {
+    try {
+      const dotGit = path.join(wtDir, ".git");
+      if (!fs.existsSync(dotGit) || !fs.statSync(dotGit).isFile()) return "";
+      const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"));
+      if (!m) return "";
+      const gitDir = path.resolve(wtDir, m[1].trim());
+      const marker = `${path.sep}.git${path.sep}worktrees${path.sep}`;
+      const idx = gitDir.indexOf(marker);
+      if (idx <= 0) return "";
+      const mainDir = gitDir.slice(0, idx);
+      const pref = toPosix(path.relative(root, mainDir));
+      return pref && !pref.startsWith("..") && !path.isAbsolute(pref) ? pref : "";
+    } catch {
+      return "";
+    }
+  };
+
+  const relativize = (rawPath) => {
+    if (!rawPath || typeof rawPath !== "string") return null;
+    const abs = path.resolve(root, rawPath);
+    for (const wp of wtPaths) {
+      const wtRel = toPosix(path.relative(wp, abs));
+      if (wtRel && !wtRel.startsWith("..") && !path.isAbsolute(wtRel)) return wtRel;
+    }
+    const rootRel = toPosix(path.relative(root, abs));
+    if (!rootRel || rootRel.startsWith("..") || path.isAbsolute(rootRel)) return null;
+    // Also normalize nested `.worktrees/<name>/...` (including sub-repo worktrees like `noopolis/.git/worktrees/<name>`).
+    const nested = /^(\.worktrees\/[^/]+)\/(.+)$/.exec(rootRel);
+    if (nested) {
+      const pref = subRepoPrefixForWorktree(path.join(root, nested[1]));
+      return pref ? `${pref}/${nested[2]}` : nested[2];
+    }
+    return rootRel;
+  };
+
+  const agentsByFile = new Map();
+  const touchesByFile = new Map();
+  const activeAgents = [];
+  const activeProviders = new Set();
+
+  const recordTouch = (relFile, touch) => {
+    if (!relFile) return;
+    if (!agentsByFile.has(relFile)) agentsByFile.set(relFile, []);
+    if (touch.agent && !agentsByFile.get(relFile).includes(touch.agent)) agentsByFile.get(relFile).push(touch.agent);
+    if (!touchesByFile.has(relFile)) touchesByFile.set(relFile, []);
+    touchesByFile.get(relFile).push(touch);
+  };
+
+  for (const hb of heartbeats || []) {
+    if (!hb?.agent && !hb?.provider) continue;
+    const provider = hb.provider || normalizeProvider(hb.agent) || "claude";
+    const agent = hb.agent || provider;
+    activeProviders.add(provider);
+    const relFile = relativize(hb.file);
+    const hbMs = Date.parse(hb.at || "") || Date.now();
+    activeAgents.push({ agent, provider, thread: hb.thread || null, tool: hb.tool || null, at: hb.at || new Date(hbMs).toISOString(), file: relFile });
+
+    const seenInHb = new Set();
+    if (Array.isArray(hb.touches)) {
+      for (const t of hb.touches) {
+        const rf = relativize(t.file);
+        if (!rf) continue;
+        seenInHb.add(rf);
+        const ms = Date.parse(t.at || "") || hbMs;
+        recordTouch(rf, { agent, provider, thread: hb.thread || null, kind: t.kind || "edit", tool: t.tool || null, at: t.at || new Date(ms).toISOString(), ms });
+      }
+    }
+    if (relFile && !seenInHb.has(relFile)) {
+      recordTouch(relFile, { agent, provider, thread: hb.thread || null, kind: hb.kind || "edit", tool: hb.tool || null, at: hb.at || new Date(hbMs).toISOString(), ms: hbMs });
+    }
+  }
+
+  for (const t of workingTasks || []) {
+    const p = normalizeProvider(t.agent, t.model);
+    if (p) activeProviders.add(p);
+  }
+  const soleActiveProvider = activeProviders.size === 1 ? [...activeProviders][0] : null;
+  return { agentsByFile, touchesByFile, activeAgents, soleActiveProvider };
+}
+
+// Fast incremental refresh of ONLY live agent session touches on an already-cached repo scan (<15ms).
+export function refreshArchActivity(scan, { heartbeats = [], workingTasks = [] } = {}) {
+  const act = buildActivityMaps(scan.root, scan.worktrees, heartbeats, workingTasks);
+  scan.agentsByFile = act.agentsByFile;
+  scan.touchesByFile = act.touchesByFile;
+  scan.activeAgents = act.activeAgents;
+  scan.soleActiveProvider = act.soleActiveProvider;
+  return scan;
+}
+
 // Compute the full raw file graph once per repo (cached in hub.mjs), then project to any zoom level in <1ms.
 export function scanRepoArch(tracker, { heartbeats = [], workingTasks = [] } = {}) {
   const root = fs.realpathSync(path.dirname(tracker));
@@ -581,61 +683,7 @@ export function scanRepoArch(tracker, { heartbeats = [], workingTasks = [] } = {
     }
   }
 
-  const relativize = (rawPath) => {
-    if (!rawPath || typeof rawPath !== "string") return null;
-    const abs = path.resolve(root, rawPath);
-    let candidate = toPosix(path.relative(root, abs));
-    if (candidate.startsWith("..")) {
-      for (const wt of worktrees) {
-        const wtRel = toPosix(path.relative(wt.path, abs));
-        if (!wtRel.startsWith("..")) { candidate = wtRel; break; }
-      }
-    }
-    return candidate.startsWith("..") ? null : candidate;
-  };
-
-  const agentsByFile = new Map();
-  const touchesByFile = new Map();
-  const activeAgents = [];
-  const activeProviders = new Set();
-
-  const recordTouch = (relFile, touch) => {
-    if (!relFile) return;
-    if (!agentsByFile.has(relFile)) agentsByFile.set(relFile, []);
-    if (touch.agent && !agentsByFile.get(relFile).includes(touch.agent)) agentsByFile.get(relFile).push(touch.agent);
-    if (!touchesByFile.has(relFile)) touchesByFile.set(relFile, []);
-    touchesByFile.get(relFile).push(touch);
-  };
-
-  for (const hb of heartbeats || []) {
-    if (!hb?.agent && !hb?.provider) continue;
-    const provider = hb.provider || normalizeProvider(hb.agent) || "claude";
-    const agent = hb.agent || provider;
-    activeProviders.add(provider);
-    const relFile = relativize(hb.file);
-    const hbMs = Date.parse(hb.at || "") || Date.now();
-    activeAgents.push({ agent, provider, thread: hb.thread || null, tool: hb.tool || null, at: hb.at || new Date(hbMs).toISOString(), file: relFile });
-
-    const seenInHb = new Set();
-    if (Array.isArray(hb.touches)) {
-      for (const t of hb.touches) {
-        const rf = relativize(t.file);
-        if (!rf) continue;
-        seenInHb.add(rf);
-        const ms = Date.parse(t.at || "") || hbMs;
-        recordTouch(rf, { agent, provider, thread: hb.thread || null, kind: t.kind || "edit", tool: t.tool || null, at: t.at || new Date(ms).toISOString(), ms });
-      }
-    }
-    if (relFile && !seenInHb.has(relFile)) {
-      recordTouch(relFile, { agent, provider, thread: hb.thread || null, kind: hb.kind || "edit", tool: hb.tool || null, at: hb.at || new Date(hbMs).toISOString(), ms: hbMs });
-    }
-  }
-
-  for (const t of workingTasks || []) {
-    const p = normalizeProvider(t.agent, t.model);
-    if (p) activeProviders.add(p);
-  }
-  const soleActiveProvider = activeProviders.size === 1 ? [...activeProviders][0] : null;
+  const { agentsByFile, touchesByFile, activeAgents, soleActiveProvider } = buildActivityMaps(root, worktrees, heartbeats, workingTasks);
 
   const fileCycles = findCycles(files.map((f) => f.path), fileEdges);
   const langCounts = {};
@@ -646,6 +694,7 @@ export function scanRepoArch(tracker, { heartbeats = [], workingTasks = [] } = {
   }
 
   return {
+    root,
     scannedAt: new Date().toISOString(),
     source: custom?.source || (custom?.layers ? "auto + arch.json" : "auto"),
     customLayers: Array.isArray(custom?.layers) ? custom.layers : [],
@@ -702,29 +751,46 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
   const liveCutoffMs = nowMs - 10 * 60 * 1000;
 
   const groups = new Map();
-  const zoneMap = new Map(); // provider -> { provider, label, nodes: Set, edits: Set, reads: Set, latestMs, live, inferred }
+  const zoneMap = new Map(); // `${provider}\0${zoneBucket}` -> zone
 
-  const addZoneHit = (provider, nodeId, relFile, kind, ms, inferred = false) => {
-    if (!zoneMap.has(provider)) {
-      zoneMap.set(provider, {
-        id: provider,
+  const zoneBucketFor = (nodeId) => (effectiveLevel === "packages" ? nodeId : groupKeyFor(nodeId, "packages", scan.customLayers));
+
+  const addZoneHit = (provider, nodeId, relFile, kind, ms, inferred = false, thread = null) => {
+    const bucket = zoneBucketFor(nodeId);
+    const key = `${provider}\0${bucket}`;
+    if (!zoneMap.has(key)) {
+      zoneMap.set(key, {
+        id: key,
         provider,
+        bucket,
         label: PROVIDER_LABEL[provider] || (provider === "dirty" ? "Modified" : provider),
         nodes: new Set(),
         edits: new Set(),
         reads: new Set(),
+        threads: new Set(),
         latestMs: 0,
         live: false,
         inferred,
       });
     }
-    const z = zoneMap.get(provider);
+    const z = zoneMap.get(key);
     z.nodes.add(nodeId);
+    if (thread) z.threads.add(thread);
     if (kind === "edit") z.edits.add(relFile);
     else z.reads.add(relFile);
     if (ms > z.latestMs) z.latestMs = ms;
     if (!inferred) z.inferred = false;
     if (ms >= liveCutoffMs && !inferred) z.live = true;
+  };
+
+  const applyTouchToGroup = (g, id, relFile, t) => {
+    if (t.agent) g.agents.add(t.agent);
+    if (t.provider) {
+      g.providers.add(t.provider);
+      addZoneHit(t.provider, id, relFile, t.kind === "read" ? "read" : "edit", t.ms, false, t.thread);
+    }
+    if (t.kind !== "read") g.agentEdits += 1;
+    if (t.ms > g.latestTouchMs) g.latestTouchMs = t.ms;
   };
 
   for (const f of scopedFiles) {
@@ -759,13 +825,7 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
     let claimedByHook = false;
     for (const t of touches) {
       claimedByHook = true;
-      if (t.agent) g.agents.add(t.agent);
-      if (t.provider) {
-        g.providers.add(t.provider);
-        addZoneHit(t.provider, id, f.path, t.kind === "read" ? "read" : "edit", t.ms, false);
-      }
-      if (t.kind !== "read") g.agentEdits += 1;
-      if (t.ms > g.latestTouchMs) g.latestTouchMs = t.ms;
+      applyTouchToGroup(g, id, f.path, t);
     }
 
     const wts = scan.dirtyByFile.get(f.path);
@@ -785,6 +845,21 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
             addZoneHit("dirty", id, f.path, "edit", mtime || nowMs, false);
           }
         }
+      }
+    }
+  }
+
+  // Also map agent touches on brand-new worktree files or docs (not in main's tracked source list) onto their existing module/package node!
+  if (effectiveLevel !== "files" && scan.touchesByFile) {
+    for (const [relPath, list] of scan.touchesByFile) {
+      if (scopedSet.has(relPath)) continue;
+      if (cleanScope && !(relPath === cleanScope || relPath.startsWith(`${cleanScope}/`))) continue;
+      const id = groupOf(relPath);
+      const g = groups.get(id);
+      if (!g) continue;
+      for (const t of list) {
+        if (cutoffMs && t.ms < cutoffMs) continue;
+        applyTouchToGroup(g, id, relPath, t);
       }
     }
   }
@@ -913,10 +988,12 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
       return {
         id: z.id,
         provider: z.provider,
+        bucket: z.bucket,
         label: z.label,
         nodes: zoneNodes,
         edits: z.edits.size,
         reads: z.reads.size,
+        threads: z.threads.size,
         files: [...z.edits, ...z.reads].slice(0, 8),
         latestAt: z.latestMs ? new Date(z.latestMs).toISOString() : null,
         live: z.live,
@@ -924,7 +1001,7 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
       };
     })
     .filter((z) => z.nodes.length > 0)
-    .sort((a, b) => (Number(b.provider !== "dirty") - Number(a.provider !== "dirty")) || (b.edits - a.edits));
+    .sort((a, b) => (Number(b.provider !== "dirty") - Number(a.provider !== "dirty")) || (b.edits - a.edits) || (b.reads - a.reads));
 
   const overlaps = nodes.filter((n) => n.overlap).map((n) => ({ id: n.id, worktrees: n.worktrees, dirtyCount: n.dirtyCount }));
 

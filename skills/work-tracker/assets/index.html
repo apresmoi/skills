@@ -3010,12 +3010,14 @@ function clip(text, max) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-async function fetchArch({ refresh = false } = {}) {
+async function fetchArch({ refresh = false, quiet = false } = {}) {
   if (!hubConnected || !hubConfig || !activeSlug) return;
   const key = `${activeSlug}|${ui.archLevel}|${ui.archScope}|${ui.archWindow}`;
-  if (!refresh && archData && archKey === key) return;
-  ui.archLoading = true;
-  render();
+  if (!refresh && !quiet && archData && archKey === key) return;
+  if (!quiet) {
+    ui.archLoading = true;
+    render();
+  }
   try {
     const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/arch`, {
       level: ui.archLevel,
@@ -3026,10 +3028,17 @@ async function fetchArch({ refresh = false } = {}) {
     if (res.ok) {
       archData = await res.json();
       archKey = key;
+      if (quiet && archSim) {
+        archSim.arch = archData;
+        archSim.wake();
+        return;
+      }
     }
   } catch {}
-  ui.archLoading = false;
-  render();
+  if (!quiet) {
+    ui.archLoading = false;
+    render();
+  }
 }
 
 const CLUSTER_COLORS_DARK = ["#51a2ff", "#a78bfa", "#4cc38a", "#ffb900", "#f472b6", "#2dd4bf", "#fb923c", "#60a5fa", "#c084fc", "#34d399"];
@@ -3819,8 +3828,9 @@ function renderArchGraph(arch) {
       const age = shortAge(zone.latestAt);
       const countTxt = zone.edits
         ? `${zone.edits} ${zone.edits === 1 ? "edit" : "edits"}`
-        : `${zone.reads} read`;
-      const pillText = `${theme.label} · ${countTxt}${age ? ` · ${age}` : ""}`;
+        : `${zone.reads} ${zone.reads === 1 ? "read" : "reads"}`;
+      const multiTxt = zone.threads > 1 ? ` ×${zone.threads}` : "";
+      const pillText = `${theme.label}${multiTxt} · ${countTxt}${age ? ` · ${age}` : ""}`;
       ctx.save();
       ctx.font = `600 10px ${bodyFont}`;
       const tw = ctx.measureText(pillText).width;
@@ -5200,6 +5210,11 @@ function stamp() {
     : (stale ? `offline · read-only` : `snapshot · ${ago(Date.now() - new Date(lastTs))}`);
 }
 setInterval(stamp, 1000);
+setInterval(() => {
+  if (hubConnected && ui.viewMode === "repo" && ui.tab === "arch" && ui.archSub === "graph" && !document.hidden) {
+    fetchArch({ quiet: true });
+  }
+}, 12000);
 
 function safeRender() {
   const typing = document.activeElement?.matches(".ask input, .nudge-input, .ov-toolbar input, .rm-search");

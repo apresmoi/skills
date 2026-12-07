@@ -339,3 +339,284 @@ export function collect(tracker, since, home = os.homedir(), { cacheFile, writeF
   }
   return usage;
 }
+
+const EDIT_TOOL_RX = /(write|edit|replace|patch|create|multi_?edit|notebook|apply_?patch|save)/i;
+const READ_TOOL_RX = /(read|view|outline|code_item)/i;
+const AGY_RECENT_CACHE = new Map(); // dbFile -> { sig, rows }
+
+function classifySessionTool(name) {
+  if (!name) return null;
+  if (EDIT_TOOL_RX.test(name)) return "edit";
+  if (READ_TOOL_RX.test(name)) return "read";
+  return null;
+}
+
+function unquotePath(val) {
+  if (typeof val !== "string") return null;
+  let s = val.trim();
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+    try { s = JSON.parse(s); } catch { s = s.slice(1, -1); }
+  }
+  return typeof s === "string" && s.trim() ? s.trim() : null;
+}
+
+function recentAgyRows(dir, sinceDay) {
+  const dbFile = path.join(dir, "conversation_summaries.db");
+  if (!fs.existsSync(dbFile)) return [];
+  const sig = `${agyDbSignature(dbFile)}:${sinceDay}`;
+  const hit = AGY_RECENT_CACHE.get(dbFile);
+  if (hit && hit.sig === sig) return hit.rows;
+  let rows = [];
+  try {
+    const sql = `SELECT conversation_id, workspace_uris, parent_conversation_id, last_modified_time FROM conversation_summaries WHERE last_modified_time >= '${sinceDay}' ORDER BY last_modified_time DESC LIMIT 80`;
+    const out = execFileSync("sqlite3", ["-readonly", "-json", dbFile, sql], {
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 8 * 1024 * 1024,
+    }).toString().trim();
+    const raw = out ? parsed(out) ?? [] : [];
+    rows = raw.map((r) => ({
+      id: r.conversation_id,
+      dirs: parseWorkspaceUris(r.workspace_uris),
+      parent: r.parent_conversation_id || "",
+      last: r.last_modified_time || "",
+    }));
+  } catch {
+    return [];
+  }
+  AGY_RECENT_CACHE.set(dbFile, { sig, rows });
+  return rows;
+}
+
+function readTailText(file, maxBytes = 192 * 1024) {
+  const st = fs.statSync(file);
+  if (!st.size) return "";
+  const len = Math.min(st.size, maxBytes);
+  return slice(file, Math.max(0, st.size - len), len);
+}
+
+// Fast live scan of recent local session transcripts across Antigravity (Gemini), Claude Code, Codex, and Grok.
+// Returns heartbeat-shaped records with exact file touches (edits & reads) from the last `windowMs`, across main + worktrees.
+export function recentAgentActivity(tracker, { windowMs = 2 * 60 * 60 * 1000, worktreePaths = [], home = os.homedir() } = {}) {
+  const root = path.dirname(tracker);
+  let realRoot = root;
+  try { realRoot = fs.realpathSync(root); } catch {}
+  const now = Date.now();
+  const cutoffMs = now - windowMs;
+  const sinceDate = new Date(cutoffMs);
+  const sinceDay = new Date(cutoffMs - 86400000).toISOString().slice(0, 10);
+
+  const candidateRoots = new Set([root, realRoot]);
+  for (const wt of worktreePaths || []) {
+    if (!wt) continue;
+    candidateRoots.add(wt);
+    try { candidateRoots.add(fs.realpathSync(wt)); } catch {}
+  }
+  const wtMemo = new Map();
+  const matchesRepo = (cwd) => {
+    if (!cwd) return false;
+    for (const r of candidateRoots) {
+      if (cwd === r || cwd.startsWith(r + path.sep)) return true;
+    }
+    const wtMain = worktreeMainRoot(cwd, wtMemo);
+    return Boolean(wtMain && (wtMain === root || wtMain === realRoot));
+  };
+
+  const out = [];
+
+  // 1. Antigravity / Gemini transcripts
+  for (const dir of agyDataDirs(home)) {
+    const convs = recentAgyRows(dir, sinceDay);
+    for (const conv of convs) {
+      if (!conv.dirs.some(matchesRepo)) continue;
+      const trFile = path.join(dir, "brain", conv.id, ".system_generated", "logs", "transcript.jsonl");
+      if (!fs.existsSync(trFile)) continue;
+      let st;
+      try { st = fs.statSync(trFile); } catch { continue; }
+      if (st.mtimeMs < cutoffMs) continue;
+      const touchMap = new Map();
+      let latestMs = st.mtimeMs;
+      let latestFile = null;
+      let latestTool = null;
+      try {
+        for (const line of readTailText(trFile).split("\n")) {
+          if (!line.includes('"tool_calls"')) continue;
+          const row = parsed(line);
+          if (!row || !Array.isArray(row.tool_calls)) continue;
+          const ms = Date.parse(row.created_at || "") || st.mtimeMs;
+          if (ms < cutoffMs) continue;
+          const at = new Date(ms).toISOString();
+          for (const tc of row.tool_calls) {
+            const kind = classifySessionTool(tc?.name);
+            if (!kind) continue;
+            const args = tc.args || {};
+            const fp = unquotePath(args.Path || args.AbsolutePath || args.TargetFile || args.path || args.file_path);
+            if (!fp) continue;
+            const prev = touchMap.get(fp);
+            const mergedKind = prev?.kind === "edit" && kind !== "edit" ? "edit" : kind;
+            touchMap.set(fp, { file: fp, at, kind: mergedKind, tool: tc.name });
+            if (ms >= latestMs || !latestFile) { latestMs = Math.max(latestMs, ms); latestFile = fp; latestTool = tc.name; }
+          }
+        }
+      } catch {}
+      if (touchMap.size) {
+        out.push({
+          agent: "agy",
+          provider: "gemini",
+          thread: conv.id,
+          at: new Date(latestMs).toISOString(),
+          tool: latestTool,
+          file: latestFile,
+          touches: [...touchMap.values()],
+        });
+      }
+    }
+  }
+
+  // 2. Claude Code sessions (main checkout + every worktree project dir + subagents)
+  const claudeBase = path.join(home, ".claude", "projects");
+  if (fs.existsSync(claudeBase)) {
+    const encodedDirs = new Set([...candidateRoots].map((r) => path.join(claudeBase, r.replace(/[^a-zA-Z0-9]/g, "-"))));
+    for (const projDir of encodedDirs) {
+      for (const file of files(projDir)) {
+        let st;
+        try { st = fs.statSync(file); } catch { continue; }
+        if (st.mtimeMs < cutoffMs) continue;
+        const touchMap = new Map();
+        let latestMs = st.mtimeMs;
+        let latestFile = null;
+        let latestTool = null;
+        try {
+          for (const line of readTailText(file).split("\n")) {
+            if (!line.includes('"tool_use"')) continue;
+            const row = parsed(line);
+            const blocks = row?.message?.content;
+            if (!Array.isArray(blocks)) continue;
+            const ms = Date.parse(row.timestamp || "") || st.mtimeMs;
+            if (ms < cutoffMs) continue;
+            const at = new Date(ms).toISOString();
+            for (const b of blocks) {
+              if (b?.type !== "tool_use") continue;
+              const kind = classifySessionTool(b.name);
+              if (!kind) continue;
+              const fp = unquotePath(b.input?.file_path || b.input?.notebook_path || b.input?.path);
+              if (!fp) continue;
+              const prev = touchMap.get(fp);
+              const mergedKind = prev?.kind === "edit" && kind !== "edit" ? "edit" : kind;
+              touchMap.set(fp, { file: fp, at, kind: mergedKind, tool: b.name });
+              if (ms >= latestMs || !latestFile) { latestMs = Math.max(latestMs, ms); latestFile = fp; latestTool = b.name; }
+            }
+          }
+        } catch {}
+        if (touchMap.size) {
+          out.push({
+            agent: "claude",
+            provider: "claude",
+            thread: path.basename(file, ".jsonl"),
+            at: new Date(latestMs).toISOString(),
+            tool: latestTool,
+            file: latestFile,
+            touches: [...touchMap.values()],
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Codex sessions (cwd-matched across main + worktrees, parsing apply_patch + file tool args)
+  for (const file of codexFiles(home, sinceDate)) {
+    let st;
+    try { st = fs.statSync(file); } catch { continue; }
+    if (st.mtimeMs < cutoffMs) continue;
+    let cwd = null;
+    try {
+      const head = slice(file, 0, Math.min(st.size, 32 * 1024));
+      const where = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
+      cwd = where && parsed(`"${where[1]}"`);
+    } catch { continue; }
+    if (!matchesRepo(cwd)) continue;
+    const touchMap = new Map();
+    let latestMs = st.mtimeMs;
+    let latestFile = null;
+    let latestTool = null;
+    try {
+      for (const line of readTailText(file).split("\n")) {
+        if (!line.includes("apply_patch") && !line.includes("Update File:") && !line.includes("Add File:") && !line.includes("file_path")) continue;
+        const row = parsed(line);
+        const ms = Date.parse(row?.timestamp || "") || st.mtimeMs;
+        if (ms < cutoffMs) continue;
+        const at = new Date(ms).toISOString();
+        const rawText = typeof row?.payload?.input === "string"
+          ? row.payload.input
+          : (typeof row?.payload?.arguments === "string" ? row.payload.arguments : "");
+        if (!rawText) continue;
+        for (const m of rawText.matchAll(/\*\*\* (?:Update|Add|Delete) File: ([^\n"\\]+)/g)) {
+          const fp = path.isAbsolute(m[1].trim()) ? m[1].trim() : path.resolve(cwd, m[1].trim());
+          touchMap.set(fp, { file: fp, at, kind: "edit", tool: "apply_patch" });
+          latestMs = Math.max(latestMs, ms); latestFile = fp; latestTool = "apply_patch";
+        }
+      }
+    } catch {}
+    if (touchMap.size) {
+      out.push({
+        agent: "codex",
+        provider: "openai",
+        thread: path.basename(file, ".jsonl"),
+        at: new Date(latestMs).toISOString(),
+        tool: latestTool,
+        file: latestFile,
+        touches: [...touchMap.values()],
+      });
+    }
+  }
+
+  // 4. Grok sessions (main + worktrees)
+  const grokBase = path.join(home, ".grok", "sessions");
+  if (fs.existsSync(grokBase)) {
+    for (const r of candidateRoots) {
+      const folder = path.join(grokBase, encodeURIComponent(r));
+      if (!fs.existsSync(folder)) continue;
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const evFile = path.join(folder, entry.name, "events.jsonl");
+        if (!fs.existsSync(evFile)) continue;
+        let st;
+        try { st = fs.statSync(evFile); } catch { continue; }
+        if (st.mtimeMs < cutoffMs) continue;
+        const touchMap = new Map();
+        let latestMs = st.mtimeMs;
+        let latestFile = null;
+        try {
+          for (const line of readTailText(evFile).split("\n")) {
+            if (!line.includes("path")) continue;
+            const row = parsed(line);
+            const ms = Date.parse(row?.timestamp || row?.at || "") || st.mtimeMs;
+            if (ms < cutoffMs) continue;
+            const name = row?.tool || row?.name || row?.tool_name;
+            const kind = classifySessionTool(name);
+            if (!kind) continue;
+            const fp = unquotePath(row?.args?.file_path || row?.args?.path || row?.input?.file_path || row?.input?.path);
+            if (!fp) continue;
+            const abs = path.isAbsolute(fp) ? fp : path.resolve(r, fp);
+            const prev = touchMap.get(abs);
+            const mergedKind = prev?.kind === "edit" && kind !== "edit" ? "edit" : kind;
+            touchMap.set(abs, { file: abs, at: new Date(ms).toISOString(), kind: mergedKind, tool: name });
+            latestMs = Math.max(latestMs, ms); latestFile = abs;
+          }
+        } catch {}
+        if (touchMap.size) {
+          out.push({
+            agent: "grok",
+            provider: "grok",
+            thread: entry.name,
+            at: new Date(latestMs).toISOString(),
+            tool: "grok",
+            file: latestFile,
+            touches: [...touchMap.values()],
+          });
+        }
+      }
+    }
+  }
+
+  return out;
+}
