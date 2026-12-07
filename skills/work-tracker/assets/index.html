@@ -3348,85 +3348,468 @@ function updateArchInspectorOnly() {
   host.replaceChildren(...[card].filter(Boolean));
 }
 
-// 2-opt circular ordering minimizes edge crossings & chord lengths between heavily coupled clusters/packages.
-function orderClustersMinCrossings(clusterIds, edgeWeights) {
-  const n = clusterIds.length;
-  if (n <= 3 || !edgeWeights.length) return clusterIds;
-  const order = [...clusterIds];
-  const score = (arr) => {
-    const pos = new Map(arr.map((id, i) => [id, i]));
-    let total = 0;
-    const chords = [];
-    for (const [a, b, w] of edgeWeights) {
-      const ia = pos.get(a), ib = pos.get(b);
-      if (ia == null || ib == null || ia === ib) continue;
-      const diff = Math.abs(ia - ib);
-      const step = Math.min(diff, n - diff);
-      total += w * step * step;
-      chords.push(ia < ib ? [ia, ib, w] : [ib, ia, w]);
-    }
-    for (let i = 0; i < chords.length; i++) {
-      const [a1, b1, w1] = chords[i];
-      for (let j = i + 1; j < chords.length; j++) {
-        const [a2, b2, w2] = chords[j];
-        if ((a1 < a2 && a2 < b1 && b1 < b2) || (a2 < a1 && a1 < b2 && b2 < b1)) {
-          total += Math.min(w1, w2) * 6;
-        }
-      }
-    }
-    return total;
-  };
-  let best = score(order);
-  for (let pass = 0; pass < 10; pass++) {
-    let improved = false;
-    for (let i = 0; i < n - 1; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const cand = [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
-        const s = score(cand);
-        if (s + 0.001 < best) {
-          best = s;
-          order.splice(0, n, ...cand);
-          improved = true;
-        }
-      }
-    }
-    if (!improved) break;
+// Compute local topological rank (0 = callers/entrypoints, higher = callees/leaves) safely even if cycles exist.
+function computeTopoRanks(ids, directedEdges) {
+  const rank = new Map(ids.map((id) => [id, 0]));
+  const idSet = new Set(ids);
+  // Filter to strongest direction per pair so mutual cycles do not deadlock ranking.
+  const pairBest = new Map();
+  for (const [f, t, w = 1] of directedEdges) {
+    if (!idSet.has(f) || !idSet.has(t) || f === t) continue;
+    const k = f < t ? `${f}\0${t}` : `${t}\0${f}`;
+    const prev = pairBest.get(k);
+    if (!prev || w > prev.w) pairBest.set(k, { f, t, w });
   }
-  return order;
+  const edges = [...pairBest.values()];
+  const maxPass = Math.min(16, ids.length);
+  for (let pass = 0; pass < maxPass; pass++) {
+    let changed = false;
+    for (const e of edges) {
+      const next = (rank.get(e.f) || 0) + 1;
+      if (next > (rank.get(e.t) || 0) && next <= ids.length) {
+        rank.set(e.t, next);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  // Sugiyama slack tightening: pull pure entrypoints closer to their immediate targets to eliminate long spanning wires.
+  const inCount = new Map(ids.map((id) => [id, 0]));
+  const outTargets = new Map(ids.map((id) => [id, []]));
+  for (const e of edges) {
+    if ((rank.get(e.f) || 0) < (rank.get(e.t) || 0)) {
+      inCount.set(e.t, (inCount.get(e.t) || 0) + 1);
+      outTargets.get(e.f).push(e.t);
+    }
+  }
+  for (const id of ids) {
+    if ((inCount.get(id) || 0) === 0 && outTargets.get(id).length > 0) {
+      const minTarget = Math.min(...outTargets.get(id).map((t) => rank.get(t) || 0));
+      if (minTarget > 1) rank.set(id, minTarget - 1);
+    }
+  }
+  // Compress to dense 0..maxRank indices.
+  const uniq = [...new Set(ids.map((id) => rank.get(id) || 0))].sort((a, b) => a - b);
+  const remap = new Map(uniq.map((v, i) => [v, i]));
+  for (const id of ids) rank.set(id, remap.get(rank.get(id) || 0) || 0);
+  return { rank, maxRank: Math.max(0, uniq.length - 1), edges };
 }
 
-// Force-directed + boundary-portal circle packing inside a unit disk (and 3D unit sphere) for children of a module/package ball.
+// Sugiyama layered DAG cluster layout: left-to-right flow by topological layer rank + barycenter crossing minimization + quiet bottom shelf for isolated clusters.
+function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connectedSet, dim, clusterColorMap, colorKeyOf) {
+  const connected = clusterIds.filter((id) => connectedSet.has(id));
+  const isolated = clusterIds.filter((id) => !connectedSet.has(id));
+  const anchors = new Map();
+
+  const { rank, maxRank, edges } = computeTopoRanks(connected, directedEdges);
+  const isLayered = connected.length >= 2 && maxRank >= 1;
+
+  if (isLayered) {
+    // Build columns per topological rank.
+    const cols = Array.from({ length: maxRank + 1 }, () => []);
+    for (const cid of connected) cols[rank.get(cid) || 0].push(cid);
+
+    const connWeight = new Map(connected.map((id) => [id, 0]));
+    const neighbors = new Map(connected.map((id) => [id, []]));
+    for (const e of edges) {
+      connWeight.set(e.f, (connWeight.get(e.f) || 0) + e.w);
+      connWeight.set(e.t, (connWeight.get(e.t) || 0) + e.w);
+      neighbors.get(e.f).push({ id: e.t, w: e.w });
+      neighbors.get(e.t).push({ id: e.f, w: e.w });
+    }
+    for (const col of cols) col.sort((a, b) => (connWeight.get(b) - connWeight.get(a)) || a.localeCompare(b));
+
+    // Sugiyama Phase 3: 6 forward/backward barycenter sweeps to minimize cross-column edge crossings!
+    const yOrder = new Map();
+    const updateOrder = () => {
+      for (const col of cols) {
+        const m = Math.max(1, col.length - 1);
+        col.forEach((cid, i) => yOrder.set(cid, col.length === 1 ? 0 : (i / m) * 2 - 1));
+      }
+    };
+    updateOrder();
+    for (let sweep = 0; sweep < 6; sweep++) {
+      const dir = sweep % 2 === 0 ? 1 : -1;
+      for (let r = dir > 0 ? 1 : maxRank - 1; r >= 0 && r <= maxRank; r += dir) {
+        const col = cols[r];
+        if (col.length <= 1) continue;
+        const bary = new Map();
+        for (const cid of col) {
+          let sum = 0, wSum = 0;
+          for (const nb of neighbors.get(cid) || []) {
+            const nr = rank.get(nb.id);
+            if (nr === r) continue;
+            const distPen = 1 / Math.max(1, Math.abs(nr - r));
+            sum += (yOrder.get(nb.id) || 0) * nb.w * distPen;
+            wSum += nb.w * distPen;
+          }
+          bary.set(cid, wSum > 0 ? sum / wSum : (yOrder.get(cid) || 0));
+        }
+        col.sort((a, b) => (bary.get(a) - bary.get(b)) || a.localeCompare(b));
+        updateOrder();
+      }
+    }
+
+    // Place columns left-to-right using each cluster's exact inner-layout radius so halos never overlap.
+    const colWidths = cols.map((col) => Math.max(36, ...col.map((c) => (clusterRadii.get(c) || 24) * 2)));
+    const gapX = 64;
+    const totalW = colWidths.reduce((s, w) => s + w, 0) + Math.max(0, cols.length - 1) * gapX;
+    let curX = -totalW / 2;
+    let maxY = 40;
+
+    cols.forEach((col, r) => {
+      const colW = colWidths[r];
+      const cx = curX + colW / 2;
+      curX += colW + gapX;
+
+      const gapY = 38;
+      const heights = col.map((c) => (clusterRadii.get(c) || 24) * 2);
+      const totalH = heights.reduce((s, h) => s + h, 0) + Math.max(0, col.length - 1) * gapY;
+      let curY = -totalH / 2;
+      col.forEach((cid, i) => {
+        const rad = clusterRadii.get(cid) || 24;
+        const cy = curY + rad;
+        curY += rad * 2 + gapY;
+        if (cy + rad > maxY) maxY = cy + rad;
+        const cKey = colorKeyOf(cid);
+        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
+        const z = dim === "3d" ? Math.sin(((i + 0.5) / Math.max(1, col.length)) * Math.PI) * 58 - 22 : 0;
+        anchors.set(cid, { x: cx, y: cy, z, idx, rank: r, isolated: false, radius: rad });
+      });
+    });
+
+    // Place 0-link isolated clusters quietly in a neat horizontal dock along the bottom, completely out of the dependency flow!
+    if (isolated.length) {
+      const gapIso = 28;
+      const isoW = isolated.reduce((s, c) => s + (clusterRadii.get(c) || 18) * 2, 0) + Math.max(0, isolated.length - 1) * gapIso;
+      const maxIsoR = Math.max(18, ...isolated.map((c) => clusterRadii.get(c) || 18));
+      const shelfY = maxY + maxIsoR + 48;
+      let ix = -isoW / 2;
+      isolated.forEach((cid, i) => {
+        const rad = clusterRadii.get(cid) || 18;
+        const cx = ix + rad;
+        ix += rad * 2 + gapIso;
+        const cKey = colorKeyOf(cid);
+        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
+        anchors.set(cid, { x: cx, y: shelfY, z: dim === "3d" ? -60 : 0, idx, rank: -1, isolated: true, radius: rad });
+      });
+    }
+    return { anchors, maxRank, isLayered: true };
+  }
+
+  // Fallback when all clusters are flat/disconnected: clean airy ring / 3D Fibonacci sphere.
+  const allIds = [...connected, ...isolated];
+  const n = Math.max(1, allIds.length);
+  const maxR = Math.max(24, ...allIds.map((c) => clusterRadii.get(c) || 24));
+  const ringR = n <= 1 ? 0 : Math.max(115, (n * (maxR * 2 + 28)) / (Math.PI * 2));
+  allIds.forEach((cid, i) => {
+    const cKey = colorKeyOf(cid);
+    const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : i;
+    const rad = clusterRadii.get(cid) || 24;
+    if (dim === "3d") {
+      const y3 = n === 1 ? 0 : 1 - (i / Math.max(1, n - 1)) * 2;
+      const rr = Math.sqrt(Math.max(0, 1 - y3 * y3));
+      const th = i * 2.399963229728653;
+      anchors.set(cid, { x: Math.cos(th) * rr * ringR, y: y3 * ringR, z: Math.sin(th) * rr * ringR, idx, rank: 0, isolated: !connectedSet.has(cid), radius: rad });
+    } else {
+      const ang = (i / n) * Math.PI * 2 - Math.PI / 2;
+      anchors.set(cid, { x: Math.cos(ang) * ringR, y: Math.sin(ang) * ringR * 0.78, z: 0, idx, rank: 0, isolated: !connectedSet.has(cid), radius: rad });
+    }
+  });
+  return { anchors, maxRank: 0, isLayered: false };
+}
+
+// Dedicated two-stage internal hierarchical + force-directed layout INSIDE EVERY BALL!
+// Groups connected components and sub-folders together, aligns internal callers -> callees left-to-right, and keeps neighbors right beside each other!
+function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalizeUnit = true) {
+  const k = rawItems.length;
+  if (!k) return { items: [], links: [], radius: 18 };
+  const byId = new Map(rawItems.map((it) => [it.id, it]));
+  const links = [];
+  const adjLocal = new Map(rawItems.map((it) => [it.id, []]));
+  const dirLocal = [];
+  for (const [f, t, w = 1] of internalEdgePairs) {
+    const a = byId.get(f), b = byId.get(t);
+    if (!a || !b || a === b) continue;
+    const wt = Math.min(3.5, 1 + Math.log2(w || 1));
+    links.push({ a, b, w: wt });
+    adjLocal.get(f).push(t);
+    adjLocal.get(t).push(f);
+    dirLocal.push([f, t, wt]);
+  }
+
+  if (k === 1) {
+    const it = rawItems[0];
+    it.ox = 0; it.oy = 0; it.oz = 0;
+    return { items: rawItems, links, radius: Math.max(18, it.or * 1.9 + 12) };
+  }
+
+  // 1. Local topological rank inside the ball (internal callers left, callees right).
+  const { rank: localRank, maxRank: maxLocalRank } = computeTopoRanks(rawItems.map((it) => it.id), dirLocal);
+
+  // 2. Sub-group discovery: connected components of internal links, plus immediate sub-folder grouping for sibling files.
+  const subKeyOf = (id) => {
+    const parts = id.split("/");
+    return parts.length >= 2 ? parts.slice(0, -1).join("/") : "(root)";
+  };
+  const compOf = new Map();
+  const comps = [];
+  for (const it of rawItems) {
+    if (compOf.has(it.id)) continue;
+    const q = [it.id];
+    compOf.set(it.id, comps.length);
+    const members = [];
+    while (q.length) {
+      const cur = q.shift();
+      members.push(byId.get(cur));
+      for (const nb of adjLocal.get(cur) || []) {
+        if (!compOf.has(nb)) { compOf.set(nb, comps.length); q.push(nb); }
+      }
+    }
+    comps.push(members);
+  }
+
+  // Separate truly isolated (0 internal & 0 external) files from active connected files inside this ball.
+  const activeComps = [];
+  const isolatedItems = [];
+  for (const members of comps) {
+    if (members.length === 1 && (members[0].deg || 0) === 0 && !extPulls.has(members[0].id)) {
+      isolatedItems.push(members[0]);
+    } else {
+      activeComps.push(members);
+    }
+  }
+  // If a single large connected component spans multiple sub-folders (e.g. console-tools), sub-band by sub-folder!
+  const bands = [];
+  for (const members of activeComps) {
+    if (members.length <= 6) {
+      bands.push(members);
+    } else {
+      const bySub = new Map();
+      for (const m of members) {
+        const sk = subKeyOf(m.id);
+        if (!bySub.has(sk)) bySub.set(sk, []);
+        bySub.get(sk).push(m);
+      }
+      if (bySub.size > 1 && bySub.size <= 10) {
+        for (const list of bySub.values()) bands.push(list);
+      } else {
+        bands.push(members);
+      }
+    }
+  }
+
+  // Order bands vertically by their average external Y pull so cross-bubble wires leave cleanly without crossing!
+  const bandMeta = bands.map((list) => {
+    let ey = 0, ec = 0;
+    for (const m of list) {
+      const p = extPulls.get(m.id);
+      if (p) { ey += p.dy; ec += 1; }
+    }
+    return { list, pullY: ec ? ey / ec : 0, subKey: subKeyOf(list[0].id) };
+  }).sort((a, b) => (a.pullY - b.pullY) || (b.list.length - a.list.length));
+
+  // Estimate clean working radius in local space.
+  const avgR = rawItems.reduce((s, it) => s + it.or, 0) / k;
+  const pad = normalizeUnit ? (dim === "3d" ? 0.068 : 0.048) : 6.5;
+  const span = normalizeUnit ? 0.68 : Math.max(24, Math.sqrt(k) * (avgR * 2.4 + pad));
+
+  // 3. Structured initial placement by (local topological X, sub-group band Y) - ZERO random filename hash scatter!
+  const totalActive = Math.max(1, bandMeta.reduce((s, b) => s + b.list.length, 0));
+  const ySpan = isolatedItems.length && bandMeta.length ? span * 1.15 : span * 1.38;
+  const yTop = isolatedItems.length && bandMeta.length ? -span * 0.72 : -ySpan / 2;
+  let yCursor = yTop;
+
+  const bandIdOf = new Map();
+  bandMeta.forEach((b, bIdx) => {
+    const share = (b.list.length / totalActive) * ySpan;
+    const bandY = yCursor + share / 2;
+    yCursor += share;
+
+    // Sort members inside band by localRank (left -> right) then external X pull.
+    const sorted = [...b.list].sort((a, c) => {
+      const ra = localRank.get(a.id) || 0, rc = localRank.get(c.id) || 0;
+      if (ra !== rc) return ra - rc;
+      const pa = extPulls.get(a.id)?.dx || 0, pc = extPulls.get(c.id)?.dx || 0;
+      return pa - pc;
+    });
+    const byCol = new Map();
+    for (const m of sorted) {
+      const r = localRank.get(m.id) || 0;
+      if (!byCol.has(r)) byCol.set(r, []);
+      byCol.get(r).push(m);
+    }
+    for (const m of sorted) {
+      bandIdOf.set(m.id, bIdx);
+      const r = localRank.get(m.id) || 0;
+      const colList = byCol.get(r);
+      const colIdx = colList.indexOf(m);
+      const ext = extPulls.get(m.id);
+      const normX = maxLocalRank > 0
+        ? ((r / maxLocalRank) * 2 - 1) * 0.72
+        : (ext ? ext.dx * 0.55 : (((sorted.indexOf(m) + 0.5) / sorted.length) * 2 - 1) * 0.65);
+      const subRowY = colList.length > 1 ? (((colIdx + 0.5) / colList.length) - 0.5) * Math.min(share * 0.8, (avgR * 2 + pad) * colList.length * 0.8) : 0;
+      m.ox = normX * span;
+      m.oy = bandY + subRowY;
+      m.oz = dim === "3d" ? ((((bIdx * 7 + colIdx) % 5) / 4) - 0.5) * span * 0.75 : 0;
+      m.targetColX = maxLocalRank > 0 ? normX * span : null;
+      m.vx = 0; m.vy = 0; m.vz = 0;
+    }
+  });
+
+  // Quiet bottom arc for any 0-link isolated files inside a mixed cluster.
+  if (isolatedItems.length) {
+    const arcR = bandMeta.length ? span * 0.86 : span * 0.65;
+    isolatedItems.forEach((m, i) => {
+      bandIdOf.set(m.id, -1);
+      if (bandMeta.length) {
+        const frac = isolatedItems.length === 1 ? 0.5 : i / (isolatedItems.length - 1);
+        const ang = (0.14 + frac * 0.72) * Math.PI;
+        m.ox = Math.cos(ang) * arcR;
+        m.oy = Math.sin(ang) * arcR;
+      } else {
+        const th = i * 2.399963229728653;
+        const rr = Math.sqrt((i + 0.5) / isolatedItems.length) * arcR;
+        m.ox = Math.cos(th) * rr;
+        m.oy = Math.sin(th) * rr;
+      }
+      m.oz = dim === "3d" ? ((((i * 3) % 5) / 4) - 0.5) * span * 0.6 : 0;
+      m.targetColX = null;
+      m.vx = 0; m.vy = 0; m.vz = 0;
+    });
+  }
+
+  // 4. Two-stage dedicated intra-ball force graph:
+  //    Stage A (steps 0..25): strong link springs + sub-group cohesion + soft collision so linked files snap right next to each other.
+  //    Stage B (steps 26..59): firm non-overlapping circle packing preserving clean local order!
+  const steps = 60;
+  for (let step = 0; step < steps; step++) {
+    const cooling = 1 - step / (steps + 8);
+    const stageA = step < 26;
+    const springK = stageA ? 0.28 : 0.16;
+    const collideK = stageA ? 0.22 : 0.50;
+
+    // Sub-group centroids keep sibling files tightly together.
+    const bandSum = new Map();
+    for (const it of rawItems) {
+      const b = bandIdOf.get(it.id);
+      if (b == null || b < 0) continue;
+      const cur = bandSum.get(b) || { x: 0, y: 0, n: 0 };
+      cur.x += it.ox; cur.y += it.oy; cur.n += 1;
+      bandSum.set(b, cur);
+    }
+
+    for (const it of rawItems) {
+      const b = bandIdOf.get(it.id);
+      const ext = extPulls.get(it.id);
+      // Gentle topological left-to-right column guide preserves untangled DAG reading inside the ball!
+      if (it.targetColX != null) {
+        it.vx += (it.targetColX - it.ox) * (stageA ? 0.08 : 0.045) * cooling;
+      }
+      // Sub-folder / component cohesion pull.
+      if (b != null && b >= 0) {
+        const bs = bandSum.get(b);
+        if (bs && bs.n > 1) {
+          it.vx += (bs.x / bs.n - it.ox) * 0.045 * cooling;
+          it.vy += (bs.y / bs.n - it.oy) * 0.065 * cooling;
+        }
+      }
+      // Boundary-portal bias gently pulls files with external links toward the rim facing their neighbor layer.
+      if (ext) {
+        const portalScale = span * 0.72;
+        it.vx += (ext.dx * portalScale - it.ox) * 0.048 * cooling;
+        it.vy += (ext.dy * portalScale - it.oy) * 0.048 * cooling;
+      } else if (b === -1 && bandMeta.length) {
+        // Keep isolated files tucked quietly near the bottom rim.
+        it.vy += (span * 0.78 - it.oy) * 0.04 * cooling;
+      }
+      // Gentle centering so ball stays compact.
+      it.vx -= it.ox * 0.018 * cooling;
+      it.vy -= it.oy * 0.018 * cooling;
+      if (dim === "3d") it.vz -= it.oz * 0.03 * cooling;
+    }
+
+    // Strong internal dependency springs pull directly connected files right beside each other!
+    for (const l of links) {
+      const dx = l.b.ox - l.a.ox;
+      const dy = l.b.oy - l.a.oy;
+      const dz = dim === "3d" ? l.b.oz - l.a.oz : 0;
+      const d = Math.hypot(dx, dy, dz) || 0.001;
+      const rest = (l.a.or + l.b.or) * 1.25 + pad * 1.2;
+      const f = ((d - rest) / d) * springK * Math.min(2.2, l.w) * cooling;
+      l.a.vx += dx * f; l.a.vy += dy * f; l.a.vz += dz * f;
+      l.b.vx -= dx * f; l.b.vy -= dy * f; l.b.vz -= dz * f;
+    }
+
+    // Non-overlapping circle collision (extra gentle separation between different sub-groups!).
+    for (let i = 0; i < k; i++) {
+      const a = rawItems[i];
+      const ba = bandIdOf.get(a.id);
+      for (let j = i + 1; j < k; j++) {
+        const b = rawItems[j];
+        let dx = b.ox - a.ox, dy = b.oy - a.oy, dz = dim === "3d" ? b.oz - a.oz : 0;
+        let d = Math.hypot(dx, dy, dz);
+        if (d < 0.001) { dx = 0.02; dy = 0.015; d = 0.025; }
+        const sameBand = ba === bandIdOf.get(b.id);
+        const minD = a.or + b.or + pad * (sameBand ? 1.0 : 1.55);
+        if (d < minD) {
+          const push = ((minD - d) / d) * collideK;
+          a.vx -= dx * push; a.vy -= dy * push; a.vz -= dz * push;
+          b.vx += dx * push; b.vy += dy * push; b.vz += dz * push;
+        }
+      }
+    }
+
+    const lim = normalizeUnit ? 0.85 : span * 1.65;
+    for (const it of rawItems) {
+      it.vx *= 0.72; it.vy *= 0.72; it.vz *= 0.72;
+      it.ox += it.vx; it.oy += it.vy; if (dim === "3d") it.oz += it.vz;
+      if (normalizeUnit) {
+        const maxR = Math.max(0.05, lim - it.or);
+        const rNow = Math.hypot(it.ox, it.oy, dim === "3d" ? it.oz : 0);
+        if (rNow > maxR) {
+          const s = maxR / rNow;
+          it.ox *= s; it.oy *= s; if (dim === "3d") it.oz *= s;
+        }
+      }
+    }
+  }
+
+  // Re-center and measure exact tight enclosing radius.
+  let mx = 0, my = 0, mz = 0;
+  for (const it of rawItems) { mx += it.ox; my += it.oy; mz += it.oz; }
+  mx /= k; my /= k; mz /= k;
+  let maxExtent = 0.01;
+  for (const it of rawItems) {
+    it.ox -= mx; it.oy -= my; if (dim === "3d") it.oz -= mz;
+    const ex = Math.hypot(it.ox, it.oy, dim === "3d" ? it.oz : 0) + it.or;
+    if (ex > maxExtent) maxExtent = ex;
+  }
+  if (normalizeUnit) {
+    if (maxExtent > 0.85) {
+      const shrink = 0.85 / maxExtent;
+      for (const it of rawItems) { it.ox *= shrink; it.oy *= shrink; it.oz *= shrink; it.or *= shrink; }
+    } else if (dim === "3d" && k >= 3 && maxExtent < 0.72) {
+      const expand = Math.min(1.65, 0.74 / maxExtent);
+      for (const it of rawItems) { it.ox *= expand; it.oy *= expand; it.oz *= expand; }
+    }
+  }
+  return { items: rawItems, links, radius: Math.max(20, maxExtent + 10) };
+}
+
+// Pack nested children (Packages -> Modules -> Files) inside a unit disk / 3D sphere using our shared inside-ball force graph!
 function packChildrenInUnitDisk(children, innerEdgePairs, externalPulls, parentColorIdx, dim) {
   if (!children?.length) return [];
   const k = children.length;
   const maxDeg = Math.max(1, ...children.map((c) => (c.inDeg || 0) + (c.outDeg || 0)));
   const rawR = children.map((c) => Math.sqrt(Math.max(18, c.loc || 20)));
   const areaSum = rawR.reduce((s, r) => s + r * r, 0) || 1;
-  // Target ~40% area fill inside radius 0.84 so internal links and labels stay airy and readable.
   const targetArea = k === 1 ? 0.22 : Math.min(0.42, 0.24 + Math.log2(k + 1) * 0.044);
   const scale = Math.sqrt(targetArea / areaSum);
 
   const items = children.map((c, i) => {
     const deg = (c.inDeg || 0) + (c.outDeg || 0);
     const or = Math.max(k <= 6 ? 0.14 : 0.065, Math.min(k === 1 ? 0.48 : 0.34, rawR[i] * scale));
-    const ext = externalPulls.get(c.id);
-    const theta = i * 2.399963229728653;
-    let ox = 0, oy = 0, oz = 0;
-    if (k > 1) {
-      if (ext) {
-        ox = ext.dx * 0.42 + Math.cos(theta) * 0.12;
-        oy = ext.dy * 0.42 + Math.sin(theta) * 0.12;
-      } else {
-        const ringR = deg === 0 ? 0.56 + (i % 3) * 0.07 : Math.min(0.58, Math.sqrt(i / k) * 0.56);
-        ox = Math.cos(theta) * ringR;
-        oy = Math.sin(theta) * ringR;
-      }
-      if (dim === "3d") {
-        const y3 = 1 - (i / Math.max(1, k - 1)) * 2;
-        const rad3 = Math.sqrt(Math.max(0, 1 - y3 * y3)) * 0.52;
-        oz = Math.sin(theta) * rad3;
-      }
-    }
     return {
       data: c,
       id: c.id,
@@ -3435,110 +3818,21 @@ function packChildrenInUnitDisk(children, innerEdgePairs, externalPulls, parentC
       deg,
       weightNorm: deg / maxDeg,
       or,
-      ox, oy, oz,
+      ox: 0, oy: 0, oz: 0,
       vx: 0, vy: 0, vz: 0,
       sx: 0, sy: 0, sr: 0, rz: 0, sDepth: 1,
-      ext,
       packedChildren: [],
     };
   });
 
-  const innerLinks = [];
-  if (k > 1) {
-    const byId = new Map(items.map((it) => [it.id, it]));
-    const links = innerLinks;
-    for (const [f, t, w] of innerEdgePairs) {
-      const a = byId.get(f), b = byId.get(t);
-      if (a && b && a !== b) links.push({ a, b, w: Math.min(3, 1 + Math.log2(w || 1)) });
-    }
-    for (let step = 0; step < 36; step++) {
-      const cooling = 1 - step / 40;
-      // Weight-based radial gravity (high-degree hubs near center, zero-link leaves quietly on outer rim, boundary-portal pull toward neighbor modules).
-      for (const it of items) {
-        if (it.ext) {
-          it.vx += (it.ext.dx * 0.62 - it.ox) * 0.08 * cooling;
-          it.vy += (it.ext.dy * 0.62 - it.oy) * 0.08 * cooling;
-        } else if (it.deg === 0) {
-          const d = Math.hypot(it.ox, it.oy) || 0.01;
-          const want = 0.64;
-          it.vx += ((it.ox / d) * want - it.ox) * 0.06 * cooling;
-          it.vy += ((it.oy / d) * want - it.oy) * 0.06 * cooling;
-        } else {
-          const pull = (0.04 + it.weightNorm * 0.08) * cooling;
-          it.vx -= it.ox * pull;
-          it.vy -= it.oy * pull;
-        }
-        if (dim === "3d") it.vz -= it.oz * 0.05 * cooling;
-      }
-      // Internal dependency springs pull tightly coupled files together so internal lines stay short and untangled.
-      for (const l of links) {
-        const dx = l.b.ox - l.a.ox;
-        const dy = l.b.oy - l.a.oy;
-        const dz = dim === "3d" ? l.b.oz - l.a.oz : 0;
-        const d = Math.hypot(dx, dy, dz) || 0.01;
-        const rest = (l.a.or + l.b.or) * 1.42 + 0.04;
-        const f = ((d - rest) / d) * 0.12 * l.w * cooling;
-        l.a.vx += dx * f; l.a.vy += dy * f; l.a.vz += dz * f;
-        l.b.vx -= dx * f; l.b.vy -= dy * f; l.b.vz -= dz * f;
-      }
-      // Strict non-overlapping circle collision inside the bubble.
-      for (let i = 0; i < k; i++) {
-        const a = items[i];
-        for (let j = i + 1; j < k; j++) {
-          const b = items[j];
-          let dx = b.ox - a.ox, dy = b.oy - a.oy, dz = dim === "3d" ? b.oz - a.oz : 0;
-          let d = Math.hypot(dx, dy, dz);
-          if (d < 0.001) { dx = 0.02; dy = 0.015; d = 0.025; }
-          const minD = a.or + b.or + (dim === "3d" ? 0.075 : 0.052);
-          if (d < minD) {
-            const push = ((minD - d) / d) * 0.45;
-            a.vx -= dx * push; a.vy -= dy * push; a.vz -= dz * push;
-            b.vx += dx * push; b.vy += dy * push; b.vz += dz * push;
-          }
-        }
-      }
-      for (const it of items) {
-        it.vx *= 0.72; it.vy *= 0.72; it.vz *= 0.72;
-        it.ox += it.vx; it.oy += it.vy; if (dim === "3d") it.oz += it.vz;
-        const lim = Math.max(0.05, 0.84 - it.or);
-        const rNow = Math.hypot(it.ox, it.oy, dim === "3d" ? it.oz : 0);
-        if (rNow > lim) {
-          const s = lim / rNow;
-          it.ox *= s; it.oy *= s; if (dim === "3d") it.oz *= s;
-        }
-      }
-    }
-    // Re-center and fit snugly inside radius 0.85 of parent orb.
-    let mx = 0, my = 0, mz = 0;
-    for (const it of items) { mx += it.ox; my += it.oy; mz += it.oz; }
-    mx /= k; my /= k; mz /= k;
-    let maxExtent = 0.01;
-    for (const it of items) {
-      it.ox -= mx; it.oy -= my; if (dim === "3d") it.oz -= mz;
-      const ex = Math.hypot(it.ox, it.oy, dim === "3d" ? it.oz : 0) + it.or;
-      if (ex > maxExtent) maxExtent = ex;
-    }
-    if (maxExtent > 0.85) {
-      const shrink = 0.85 / maxExtent;
-      for (const it of items) {
-        it.ox *= shrink; it.oy *= shrink; it.oz *= shrink; it.or *= shrink;
-      }
-    } else if (dim === "3d" && k >= 3 && maxExtent < 0.72) {
-      // Gently expand 3D inner clusters so spheres airily fill the translucent glass sphere instead of bunching at center.
-      const expand = Math.min(1.65, 0.74 / maxExtent);
-      for (const it of items) {
-        it.ox *= expand; it.oy *= expand; it.oz *= expand;
-      }
-    }
-  }
-
+  const { links } = layoutNodesInDisk(items, innerEdgePairs, externalPulls, dim, true);
   // Recursively pack grandchildren (Packages -> Modules -> Files)!
   for (const it of items) {
     if (it.data.children?.length) {
       it.packedChildren = packChildrenInUnitDisk(it.data.children, innerEdgePairs, new Map(), parentColorIdx, dim);
     }
   }
-  items.innerLinks = innerLinks;
+  items.innerLinks = links;
   return items;
 }
 
@@ -3547,55 +3841,51 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   const isPkgMode = arch.level === "packages";
   const anchorOf = (n) => (isPkgMode ? n.id : (n.cluster || "(root)"));
   const rawClusterIds = [...new Set(nodes.map(anchorOf))];
-
-  // Build cluster-to-cluster coupling weights and run 2-opt circular ordering to minimize line crossings!
   const nodeToAnchor = new Map(nodes.map((n) => [n.id, anchorOf(n)]));
-  const pairWeights = new Map();
+
+  // Build cluster-level directed weighted graph & track which clusters participate in any edge.
+  const dirWeights = new Map();
+  const connectedClusters = new Set();
   for (const e of edges) {
     const ca = nodeToAnchor.get(e.from), cb = nodeToAnchor.get(e.to);
-    if (!ca || !cb || ca === cb) continue;
-    const key = ca < cb ? `${ca}\0${cb}` : `${cb}\0${ca}`;
-    pairWeights.set(key, (pairWeights.get(key) || 0) + (e.count || 1));
+    if (!ca || !cb) continue;
+    connectedClusters.add(ca);
+    connectedClusters.add(cb);
+    if (ca === cb) continue;
+    const k = `${ca}\0${cb}`;
+    dirWeights.set(k, (dirWeights.get(k) || 0) + (e.count || 1));
   }
-  const weightTriples = [...pairWeights.entries()].map(([k, w]) => [...k.split("\0"), w]);
-  const clusterIds = orderClustersMinCrossings(rawClusterIds, weightTriples);
+  const directedClusterEdges = [...dirWeights.entries()].map(([k, w]) => [...k.split("\0"), w]);
 
-  const clusterSizes = new Map();
-  for (const n of nodes) {
-    const c = anchorOf(n);
-    clusterSizes.set(c, (clusterSizes.get(c) || 0) + 1);
-  }
-  const avgClusterSize = Math.max(1, nodes.length / Math.max(1, clusterIds.length));
-  const anchors = new Map();
-  const cCount = Math.max(1, clusterIds.length);
-  const scaleFactor = Math.sqrt(Math.max(0.85, nodes.length / 55));
-  const spread2d = cCount === 1 ? 0 : Math.min(440, (isPkgMode ? 138 : (isFileMode ? 136 : 108) + cCount * (isFileMode ? 22 : 16)) * scaleFactor);
-  const spread3d = cCount === 1 ? 0 : Math.min(280, (isPkgMode ? 136 : 102 + cCount * 13) * scaleFactor);
+  // Estimate each cluster's bubble radius BEFORE laying out Sugiyama columns so cluster bubbles NEVER overlap!
+  const nodesByCluster = new Map(rawClusterIds.map((c) => [c, []]));
+  for (const n of nodes) nodesByCluster.get(anchorOf(n)).push(n);
+  const radiusOfNode = (n) => (isFileMode
+    ? Math.max(3.4, Math.min(13.5, 2.7 + Math.sqrt(n.loc || 1) * 0.30))
+    : (isPkgMode
+      ? Math.max(11, Math.min(26, 8.5 + Math.sqrt(n.loc || 1) * 0.14))
+      : Math.max(8, Math.min(22, 6 + Math.sqrt(n.loc || 1) * 0.18))));
 
-  clusterIds.forEach((cid, i) => {
-    const colorKey = isPkgMode ? (nodes.find((n) => n.id === cid)?.cluster || cid) : cid;
-    const colorIdx = clusterColorMap?.has(colorKey) ? clusterColorMap.get(colorKey) : i;
-    const sz = clusterSizes.get(cid) || 1;
-    const radialWeight = (cCount <= 2 || isPkgMode) ? 1 : Math.max(0.7, Math.min(1.16, 0.74 + Math.sqrt(sz / avgClusterSize) * 0.3));
-    if (dim === "3d") {
-      const y = cCount === 1 ? 0 : 1 - (i / Math.max(1, cCount - 1)) * 2;
-      const r = Math.sqrt(Math.max(0, 1 - y * y));
-      const theta = i * 2.399963229728653;
-      const rad = spread3d * radialWeight;
-      anchors.set(cid, { x: Math.cos(theta) * r * rad, y: y * rad, z: Math.sin(theta) * r * rad, idx: colorIdx });
+  const estClusterRadii = new Map();
+  for (const [cid, list] of nodesByCluster) {
+    if (list.length === 1) {
+      estClusterRadii.set(cid, radiusOfNode(list[0]) + 10);
     } else {
-      const angle = (i / cCount) * Math.PI * 2 - Math.PI / 2;
-      const rad = spread2d * radialWeight;
-      anchors.set(cid, { x: Math.cos(angle) * rad, y: Math.sin(angle) * rad * 0.74, z: 0, idx: colorIdx });
+      const area = list.reduce((s, n) => { const r = radiusOfNode(n) + 5; return s + r * r; }, 0);
+      estClusterRadii.set(cid, Math.max(26, Math.sqrt(area) * 1.48 + 12));
     }
-  });
+  }
 
-  // Compute boundary-portal direction for nodes with cross-cluster edges (pulls them to the rim facing their neighbor cluster!).
+  const colorKeyOf = (cid) => (isPkgMode ? (nodes.find((n) => n.id === cid)?.cluster || cid) : cid);
+  // First Sugiyama pass gives clean directional column anchors so we know each cluster's neighbor directions!
+  const pass1 = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, estClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
+
+  // Compute boundary-portal direction for nodes with cross-cluster edges using Sugiyama neighbor directions.
   const portalTarget = new Map();
   for (const e of edges) {
     const ca = nodeToAnchor.get(e.from), cb = nodeToAnchor.get(e.to);
     if (!ca || !cb || ca === cb) continue;
-    const aa = anchors.get(ca), ab = anchors.get(cb);
+    const aa = pass1.anchors.get(ca), ab = pass1.anchors.get(cb);
     if (!aa || !ab) continue;
     const w = Math.min(4, 1 + Math.log2(e.count || 1));
     const addPortal = (nid, dx, dy) => {
@@ -3607,28 +3897,48 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
     addPortal(e.from, ab.x - aa.x, ab.y - aa.y);
     addPortal(e.to, aa.x - ab.x, aa.y - ab.y);
   }
+  const unitPortals = new Map();
+  for (const [nid, p] of portalTarget) {
+    const d = Math.hypot(p.dx, p.dy) || 1;
+    unitPortals.set(nid, { dx: p.dx / d, dy: p.dy / d });
+  }
+
+  // Run our DEDICATED INSIDE-BALL FORCE GRAPH for every multi-node cluster to get exact local coordinates & exact bubble radius!
+  const edgeTriples = edges.map((e) => [e.from, e.to, e.count || 1]);
+  const localPosById = new Map();
+  const exactClusterRadii = new Map();
+  for (const [cid, list] of nodesByCluster) {
+    if (list.length === 1) {
+      localPosById.set(list[0].id, { ox: 0, oy: 0, oz: 0 });
+      exactClusterRadii.set(cid, radiusOfNode(list[0]) + 10);
+      continue;
+    }
+    const items = list.map((n) => ({
+      id: n.id,
+      or: radiusOfNode(n),
+      deg: (n.inDeg || 0) + (n.outDeg || 0),
+      inDeg: n.inDeg || 0,
+      outDeg: n.outDeg || 0,
+    }));
+    const solved = layoutNodesInDisk(items, edgeTriples, unitPortals, dim, false);
+    for (const it of solved.items) localPosById.set(it.id, { ox: it.ox, oy: it.oy, oz: it.oz });
+    exactClusterRadii.set(cid, solved.radius);
+  }
+
+  // Final Sugiyama layout using exact solved bubble radii so ZERO halos ever overlap!
+  const { anchors, maxRank, isLayered } = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, exactClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
+  const clusterIds = [...anchors.keys()];
 
   const maxNodeDeg = Math.max(1, ...nodes.map((n) => (n.inDeg || 0) + (n.outDeg || 0)));
   const simNodes = nodes.map((n) => {
     const aKey = anchorOf(n);
-    const anc = anchors.get(aKey) || { x: 0, y: 0, z: 0, idx: 0 };
-    const h1 = hashUnit(n.id) * Math.PI * 2;
-    const h2 = hashUnit(`${n.id}:b`);
+    const anc = anchors.get(aKey) || { x: 0, y: 0, z: 0, idx: 0, rank: 0, isolated: false };
+    const loc = localPosById.get(n.id) || { ox: 0, oy: 0, oz: 0 };
     const deg = (n.inDeg || 0) + (n.outDeg || 0);
-    const p = portalTarget.get(n.id);
-    const baseJitter = isFileMode ? (deg === 0 ? 48 + h2 * 24 : 14 + h2 * 28) : (isPkgMode ? 8 + h2 * 10 : 16 + h2 * 26);
-    let initX = anc.x + Math.cos(h1) * baseJitter;
-    let initY = anc.y + Math.sin(h1) * baseJitter;
-    if (p && p.w > 0 && !isPkgMode) {
-      const pd = Math.hypot(p.dx, p.dy) || 1;
-      initX = anc.x + (p.dx / pd) * (isFileMode ? 32 : 22) + Math.cos(h1) * 10;
-      initY = anc.y + (p.dy / pd) * (isFileMode ? 32 : 22) + Math.sin(h1) * 10;
-    }
-    const r = isFileMode
-      ? Math.max(3.4, Math.min(14, 2.7 + Math.sqrt(n.loc || 1) * 0.32))
-      : (isPkgMode
-        ? Math.max(10, Math.min(26, 8 + Math.sqrt(n.loc || 1) * 0.14))
-        : Math.max(7, Math.min(22, 5.5 + Math.sqrt(n.loc || 1) * 0.19)));
+    const r = radiusOfNode(n);
+    const homeX = anc.x + loc.ox;
+    const homeY = anc.y + loc.oy;
+    const homeZ = dim === "3d" ? anc.z + loc.oz : 0;
     return {
       data: n,
       id: n.id,
@@ -3638,10 +3948,9 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
       r,
       deg,
       weightNorm: deg / maxNodeDeg,
-      portal: p && p.w > 0 ? { dx: p.dx / (Math.hypot(p.dx, p.dy) || 1), dy: p.dy / (Math.hypot(p.dx, p.dy) || 1) } : null,
-      x: initX,
-      y: initY,
-      z: dim === "3d" ? anc.z + (h2 - 0.5) * baseJitter * 1.3 : 0,
+      portal: unitPortals.get(n.id) || null,
+      homeX, homeY, homeZ,
+      x: homeX, y: homeY, z: homeZ,
       vx: 0, vy: 0, vz: 0,
       sx: 0, sy: 0, sr: r, sDepth: 1,
       packedChildren: [],
@@ -3659,110 +3968,60 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
     adj.get(e.b.id).add(e.a.id);
   }
 
-  let alpha = 1.0;
+  // Gentle interactive tether simulation: preserves our clean Sugiyama + inside-ball layout while still allowing smooth live drag!
+  let alpha = 0.25;
   const tick = (steps = 1) => {
     const N = simNodes.length;
-    const repulse = isFileMode ? 480 : 1250;
-    const clusterPull = isFileMode ? 0.105 : 0.088;
-    const centerPull = 0.004;
-
     for (let s = 0; s < steps; s++) {
-      // Cluster gravity + weight-based hub centering + boundary-portal bias for non-crossing links.
       for (let i = 0; i < N; i++) {
         const n = simNodes[i];
         if (n.pinned) continue;
-        const anc = anchors.get(n.anchorKey);
-        if (anc) {
-          let tx = anc.x, ty = anc.y;
-          if (!isPkgMode && n.portal) {
-            const shift = isFileMode ? 28 : 18;
-            tx += n.portal.dx * shift;
-            ty += n.portal.dy * shift;
-          }
-          const pull = clusterPull * (n.deg > 0 ? 1 + n.weightNorm * 0.45 : 0.72);
-          n.vx += (tx - n.x) * pull * alpha;
-          n.vy += (ty - n.y) * pull * alpha;
-          if (dim === "3d") n.vz += (anc.z - n.z) * clusterPull * alpha;
-          // Tuck 0-link isolated files gently on the quiet outer rim away from center highways.
-          if (isFileMode && n.deg === 0 && !n.portal) {
-            const ad = Math.hypot(anc.x, anc.y);
-            if (ad > 10) {
-              const rimX = anc.x + (anc.x / ad) * 38;
-              const rimY = anc.y + (anc.y / ad) * 38;
-              n.vx += (rimX - n.x) * 0.045 * alpha;
-              n.vy += (rimY - n.y) * 0.045 * alpha;
-            } else {
-              const ox = n.x - anc.x, oy = n.y - anc.y;
-              const d = Math.hypot(ox, oy) || 1;
-              if (d < 44) {
-                n.vx += (ox / d) * (44 - d) * 0.045 * alpha;
-                n.vy += (oy / d) * (44 - d) * 0.045 * alpha;
-              }
-            }
-          }
-        }
-        n.vx -= n.x * centerPull * alpha;
-        n.vy -= n.y * centerPull * alpha;
-        if (dim === "3d") n.vz -= n.z * centerPull * alpha;
+        n.vx += (n.homeX - n.x) * 0.16 * alpha;
+        n.vy += (n.homeY - n.y) * 0.16 * alpha;
+        if (dim === "3d") n.vz += (n.homeZ - n.z) * 0.16 * alpha;
       }
-
-      // Pairwise repulsion + circle collision avoidance (wider margin across different clusters).
+      // Subtle local link spring when interactively dragging a node.
+      for (let i = 0; i < simEdges.length; i++) {
+        const e = simEdges[i];
+        if (e.data.crossCluster) continue;
+        const a = e.a, b = e.b;
+        const dx = b.x - a.x, dy = b.y - a.y, dz = dim === "3d" ? b.z - a.z : 0;
+        const dist = Math.hypot(dx, dy, dz) || 1;
+        const rest = (a.r + b.r) * 1.4 + 10;
+        const pull = ((dist - rest) / dist) * 0.03 * alpha;
+        if (!a.pinned) { a.vx += dx * pull; a.vy += dy * pull; a.vz += dz * pull; }
+        if (!b.pinned) { b.vx -= dx * pull; b.vy -= dy * pull; b.vz -= dz * pull; }
+      }
+      // Strict circle separation so no orbs ever overlap even while dragging.
       for (let i = 0; i < N; i++) {
         const a = simNodes[i];
         for (let j = i + 1; j < N; j++) {
           const b = simNodes[j];
-          let dx = b.x - a.x;
-          let dy = b.y - a.y;
-          let dz = dim === "3d" ? b.z - a.z : 0;
-          let d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < 0.01) { dx = 0.5; dy = 0.3; dz = dim === "3d" ? 0.2 : 0; d2 = 0.38; }
-          const same = a.cluster === b.cluster;
-          const minDist = a.r + b.r + (same ? (isFileMode ? 7 : 10) : 38);
-          const dist = Math.sqrt(d2);
-          let f = ((same ? repulse : repulse * 1.55) / (d2 + 95)) * alpha;
-          if (dist < minDist) f += ((minDist - dist) / dist) * (same ? 0.48 : 0.58);
-          const fx = (dx / dist) * f;
-          const fy = (dy / dist) * f;
-          const fz = dim === "3d" ? (dz / dist) * f : 0;
-          if (!a.pinned) { a.vx -= fx; a.vy -= fy; a.vz -= fz; }
-          if (!b.pinned) { b.vx += fx; b.vy += fy; b.vz += fz; }
+          const dx = b.x - a.x, dy = b.y - a.y, dz = dim === "3d" ? b.z - a.z : 0;
+          const dist = Math.hypot(dx, dy, dz) || 0.01;
+          const minD = a.r + b.r + (a.cluster === b.cluster ? 5 : 22);
+          if (dist < minD) {
+            const push = ((minD - dist) / dist) * 0.36;
+            if (!a.pinned) { a.vx -= dx * push; a.vy -= dy * push; a.vz -= dz * push; }
+            if (!b.pinned) { b.vx += dx * push; b.vy += dy * push; b.vz += dz * push; }
+          }
         }
       }
-
-      // Degree-normalized spring attraction along dependency links.
-      for (let i = 0; i < simEdges.length; i++) {
-        const e = simEdges[i];
-        const a = e.a, b = e.b;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dz = dim === "3d" ? b.z - a.z : 0;
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-        const rest = e.data.crossCluster ? (isFileMode ? 145 : 160) : (isFileMode ? 24 : 52);
-        const degNorm = 1 / Math.sqrt(Math.max(2, Math.min(a.deg, b.deg) + 1));
-        const k = e.data.crossCluster ? 0.005 : (isFileMode ? 0.068 : 0.048);
-        const pull = ((dist - rest) / dist) * k * e.w * degNorm * alpha;
-        if (!a.pinned) { a.vx += dx * pull; a.vy += dy * pull; a.vz += dz * pull; }
-        if (!b.pinned) { b.vx -= dx * pull; b.vy -= dy * pull; b.vz -= dz * pull; }
-      }
-
-      // Integrate with damping.
       for (let i = 0; i < N; i++) {
         const n = simNodes[i];
         if (n.pinned) { n.vx = n.vy = n.vz = 0; continue; }
-        n.vx *= 0.82;
-        n.vy *= 0.82;
-        n.vz *= 0.82;
-        n.x += Math.max(-18, Math.min(18, n.vx));
-        n.y += Math.max(-18, Math.min(18, n.vy));
-        if (dim === "3d") n.z += Math.max(-18, Math.min(18, n.vz));
+        n.vx *= 0.72; n.vy *= 0.72; n.vz *= 0.72;
+        n.x += Math.max(-12, Math.min(12, n.vx));
+        n.y += Math.max(-12, Math.min(12, n.vy));
+        if (dim === "3d") n.z += Math.max(-12, Math.min(12, n.vz));
       }
-      alpha *= 0.965;
+      alpha *= 0.92;
     }
   };
 
-  // Pre-settle thoroughly so frame 1 opens calm and steady with zero frantic wobble.
-  tick(130);
-  alpha = 0.03;
+  // Short crisp settle (layout is already exact from Sugiyama + inside-ball force solver!).
+  tick(18);
+  alpha = 0.01;
 
   // Pack nested children (Modules / Files) inside each parent ball using settled neighbor directions for boundary-portal layout!
   const innerEdgePairs = arch.innerEdges || [];
@@ -3809,7 +4068,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   }
 
   const sim = {
-    arch, rawNodes: nodes, rawEdges: edges, dim,
+    arch, rawNodes: nodes, rawEdges: edges, dim, isLayered, maxRank,
     nodes: simNodes, edges: simEdges, adj, innerAdj, innerEdgePairs, allDataById, childToTopParent, clusterIds, anchors,
     zoom: 1, targetZoom: 1, panX: 0, targetPanX: 0, panY: 0, targetPanY: 0,
     rotY: 0.42, targetRotY: 0.42, rotX: 0.26, targetRotX: 0.26,
@@ -4125,26 +4384,28 @@ function renderArchGraph(arch) {
         }
         if (mx + rad < -40 || mx - rad > W + 40 || my + rad < -40 || my - rad > H + 40) continue;
         const col = palette[list[0].cIdx % palette.length];
+        const isIso = Boolean(sim.anchors.get(cid)?.isolated);
+        const isoFade = isIso ? 0.55 : 1;
         ctx.save();
         ctx.beginPath();
         ctx.arc(mx, my, rad, 0, Math.PI * 2);
         ctx.fillStyle = col;
-        ctx.globalAlpha = (focusId ? 0.025 : (isLight ? 0.042 : 0.052)) * haloFade;
+        ctx.globalAlpha = (focusId ? 0.025 : (isLight ? 0.042 : 0.052)) * haloFade * isoFade;
         ctx.fill();
-        ctx.globalAlpha = (focusId ? 0.1 : 0.2) * haloFade;
+        ctx.globalAlpha = (focusId ? 0.1 : 0.2) * haloFade * isoFade;
         ctx.strokeStyle = col;
         ctx.setLineDash([3, 4]);
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.restore();
-        if (haloFade > 0.35) clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length });
+        if (haloFade > 0.35) clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length, isolated: isIso });
       }
     }
 
-    // Active / recent agent modification zones: soft glowing bubbled areas wrapping every orb touched in the last N minutes.
+    // Active / recent agent modification zones: soft glowing bubbled areas wrapping orbs touched in the last N minutes (capped at 4 badges so graph stays unobstructed).
     const activeZones = [];
-    for (const zone of arch.agentZones || []) {
+    for (const zone of (arch.agentZones || []).slice(0, 4)) {
       const zNodes = (zone.nodes || []).map((id) => nodeById.get(id)).filter(Boolean);
       if (!zNodes.length) continue;
       const theme = AGENT_THEME[zone.provider] || AGENT_THEME.dirty;
@@ -4258,7 +4519,54 @@ function renderArchGraph(arch) {
       if (isWarn) ctx.setLineDash([4, 3]);
       ctx.beginPath();
 
-      if (useBundle && e.data.crossCluster) {
+      if (useBundle && e.data.crossCluster && sim.isLayered) {
+        const ca = clusterCentroids.get(a.cluster) || { x: a.sx, y: a.sy };
+        const cb = clusterCentroids.get(b.cluster) || { x: b.sx, y: b.sy };
+        const rankA = sim.anchors.get(a.anchorKey)?.rank ?? 0;
+        const rankB = sim.anchors.get(b.anchorKey)?.rank ?? 0;
+        let cp1x, cp1y, cp2x, cp2y;
+        if (rankA < rankB) {
+          // Clean left-to-right Sugiyama S-curve ribbon; skip-layer edges gently arch around intermediate columns!
+          const beta = isFileMode ? 0.42 : 0.24;
+          const spanCols = rankB - rankA;
+          const skipArch = spanCols >= 2
+            ? (((a.sy + b.sy) * 0.5 <= gy ? -1 : 1) * Math.min(72, (spanCols - 1) * 20 * Math.min(1.4, sim.zoom)))
+            : 0;
+          const lead = Math.max(26, Math.abs(b.sx - a.sx) * 0.42);
+          cp1x = a.sx + lead;
+          cp1y = a.sy * (1 - beta) + ca.y * beta + skipArch;
+          cp2x = b.sx - lead;
+          cp2y = b.sy * (1 - beta) + cb.y * beta + skipArch;
+        } else if (rankA > rankB) {
+          // Backward dependency / cycle arches clearly overhead so tangles stand out immediately from forward flow!
+          const lift = -Math.min(115, Math.abs(b.sx - a.sx) * 0.26 + 34);
+          cp1x = a.sx * 0.72 + b.sx * 0.28;
+          cp1y = Math.min(a.sy, b.sy) + lift;
+          cp2x = a.sx * 0.28 + b.sx * 0.72;
+          cp2y = Math.min(a.sy, b.sy) + lift;
+        } else {
+          // Same-column vertical link curves cleanly to the side.
+          const bulge = Math.max(24, Math.abs(b.sy - a.sy) * 0.28);
+          const dirX = a.sx >= gx ? 1 : -1;
+          cp1x = a.sx + dirX * bulge; cp1y = a.sy * 0.67 + b.sy * 0.33;
+          cp2x = b.sx + dirX * bulge; cp2y = a.sy * 0.33 + b.sy * 0.67;
+        }
+        if (trimA > 0) {
+          const angA = Math.atan2(cp1y - a.sy, cp1x - a.sx);
+          sx0 = a.sx + Math.cos(angA) * trimA;
+          sy0 = a.sy + Math.sin(angA) * trimA;
+        }
+        if (trimB > 0) {
+          const angB = Math.atan2(cp2y - b.sy, cp2x - b.sx);
+          tx0 = b.sx + Math.cos(angB) * trimB;
+          ty0 = b.sy + Math.sin(angB) * trimB;
+        }
+        ctx.moveTo(sx0, sy0);
+        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, tx0, ty0);
+        endAng = Math.atan2(ty0 - cp2y, tx0 - cp2x);
+        midX = 0.125 * sx0 + 0.375 * cp1x + 0.375 * cp2x + 0.125 * tx0;
+        midY = 0.125 * sy0 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * ty0;
+      } else if (useBundle && e.data.crossCluster) {
         const ca = clusterCentroids.get(a.cluster) || { x: a.sx, y: a.sy };
         const cb = clusterCentroids.get(b.cluster) || { x: b.sx, y: b.sy };
         const beta = isFileMode ? 0.62 : 0.34;
@@ -4284,7 +4592,7 @@ function renderArchGraph(arch) {
         midX = 0.125 * sx0 + 0.375 * cp1x + 0.375 * cp2x + 0.125 * tx0;
         midY = 0.125 * sy0 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * ty0;
       } else {
-        const curve = Math.min(24, dist * (isFileMode ? 0.1 : 0.13));
+        const curve = Math.min(isFileMode ? 14 : 24, dist * (isFileMode ? 0.09 : 0.13));
         const mx = (a.sx + b.sx) / 2 - (dy / dist) * curve;
         const my = (a.sy + b.sy) / 2 + (dx / dist) * curve;
         if (trimA > 0) {
@@ -4305,8 +4613,8 @@ function renderArchGraph(arch) {
       }
       ctx.stroke();
 
-      // Directional arrowhead on focused, cycle, violation, or heavy edges.
-      if (isHit || isBad || isWarn || (!isFileMode && ((e.data.count || 1) >= 3 || arch.level === "packages"))) {
+      // Directional arrowhead on focused, cycle, violation, layered module edges, or heavy edges.
+      if (isHit || isBad || isWarn || (!isFileMode && ((e.data.count || 1) >= 2 || arch.level === "packages" || (sim.isLayered && sim.nodes.length <= 45)))) {
         const tipOffset = b.openT > 0.08 ? 2 : (b.sr + 2);
         const tipX = tx0 - Math.cos(endAng) * (b.openT > 0.08 ? 2 : tipOffset);
         const tipY = ty0 - Math.sin(endAng) * (b.openT > 0.08 ? 2 : tipOffset);
