@@ -11,11 +11,14 @@ import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { openSync } from "node:fs";
+import { openSync, existsSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { claimName, releaseName, sessionNames } from "./cli-names.mjs";
 
 const run = promisify(execFile);
+// Background supervisors run with a bare PATH, so find the CLI where uv installs it.
+const COLAB = [process.env.COLAB_BIN, path.join(os.homedir(), ".local", "bin", "colab")].find((p) => p && existsSync(p)) ?? "colab";
 const HOME = path.join(os.homedir(), ".colab-harness");
 const SCRIPTS = path.dirname(fileURLToPath(import.meta.url));
 const NOTEBOOK = path.join(SCRIPTS, "..", "Colab_Harness.ipynb");
@@ -25,7 +28,7 @@ const session = arg("--session", "default");
 const wanted = arg("--gpu", "A100,L4").split(",").map((g) => g.trim().toUpperCase()).filter(Boolean);
 if (!/^[\w-]{1,40}$/.test(session) || !wanted.length || wanted.some((g) => !GPUS.includes(g))) throw new Error(`--gpu takes a comma list of ${GPUS.join(", ")}`);
 const log = (msg) => console.error(`[cli-start ${new Date().toTimeString().slice(0, 8)}] ${msg}`);
-const colab = (...args) => run("colab", args, { cwd: os.tmpdir(), timeout: 10 * 60000, maxBuffer: 4 << 20 }).then((r) => r.stdout + r.stderr, (e) => `${e.stdout ?? ""}${e.stderr ?? ""}${e.message}`);
+const colab = (...args) => run(COLAB, args, { cwd: os.tmpdir(), timeout: 10 * 60000, maxBuffer: 4 << 20 }).then((r) => r.stdout + r.stderr, (e) => `${e.stdout ?? ""}${e.stderr ?? ""}${e.message}`);
 const workers = async () => JSON.parse((await run(process.execPath, [path.join(SCRIPTS, "colab.mjs"), "workers", "--json"], { timeout: 60000 })).stdout).filter((w) => w.state === "live");
 
 const answers = async (url) => {
@@ -33,11 +36,11 @@ const answers = async (url) => {
   return fetch(url + "/health", { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }).then((r) => r.ok, () => false);
 };
 
-function nameFor(gpu, live) {
-  const day = new Date().toISOString().slice(2, 10).replaceAll("-", "");
-  const taken = new Set(live.map((w) => w.id));
-  for (let n = 1; ; n++) { const name = `runner-${day}-${gpu.toLowerCase()}-${n}`; if (!taken.has(name)) return name; }
+async function nameFor(gpu, live) {
+  const taken = new Set([...live.map((w) => w.id), ...sessionNames(await colab("sessions"))]);
+  return claimName(path.join(HOME, "cli-start"), gpu, taken);
 }
+const unlock = (name) => releaseName(path.join(HOME, "cli-start"), name);
 
 // The notebook's worker cell, with the worker name filled in and its secret() reading the uploaded key file first.
 async function workerCode(name) {
@@ -61,10 +64,11 @@ async function keys() {
 const live = await workers();
 let up = null;
 for (const gpu of wanted) {
-  const name = nameFor(gpu, live);
+  const name = await nameFor(gpu, live);
   log(`asking for ${gpu} as ${name}`);
   // Standard shape only: high-RAM shapes are scarcer and Colab answers 503 for them more often.
   const made = await colab("new", "-s", name, "--gpu", gpu, ...(process.env.COLAB_HIGH_MEM ? ["--high-mem"] : []));
+  await unlock(name);   // from here the CLI's own session list holds the name, or the runtime was refused
   if (!/Session READY/.test(made)) { log(`${gpu}: ${made.match(/\[colab\] (Backend[^\n]*)/)?.[1]?.slice(0, 120) ?? made.trim().split("\n").pop()}`); continue; }
   const dir = path.join(HOME, "cli-start"); await mkdir(dir, { recursive: true, mode: 0o700 });
   const secrets = path.join(dir, `${name}.keys.json`), code = path.join(dir, `${name}.py`);
@@ -75,7 +79,7 @@ for (const gpu of wanted) {
   await writeFile(code, await workerCode(name), { mode: 0o600 });
   // The worker cell loops until its lease ends; `colab exec` stays attached for that long, so it runs detached.
   const out = openSync(path.join(dir, `${name}.log`), "a");
-  spawn("colab", ["exec", "-s", name, "-f", code], { cwd: os.tmpdir(), detached: true, stdio: ["ignore", out, out] }).unref();
+  spawn(COLAB, ["exec", "-s", name, "-f", code], { cwd: os.tmpdir(), detached: true, stdio: ["ignore", out, out] }).unref();
   const t0 = Date.now();
   while (Date.now() - t0 < 5 * 60000 && !up) {
     await new Promise((r) => setTimeout(r, 5000));
