@@ -2073,7 +2073,7 @@ const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
 const ui = {
   viewMode: "repo", tab: "tree", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
-  said: "", toast: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
+  said: "", toast: "", toastLink: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
   archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", archEdges: "all", archSpin: false,
@@ -2590,7 +2590,7 @@ async function postHubAction(payload) {
       method: "POST",
       headers: { "Content-Type": "application/json", ...hubHeaders() },
       body: JSON.stringify({ token: hubConfig.token, ...payload }),
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(10000),
     });
     const body = await response.json().catch(() => ({}));
     if (response.ok) return { ok: true, body };
@@ -2607,13 +2607,28 @@ async function postHubAction(payload) {
 
 async function sendAction(action, label) {
   if (ui.sending) return;
-  const showToast = (msg) => { ui.toast = msg; ui.sending = false; render(); };
+  const showToast = (msg, link = "") => { ui.toast = msg; ui.toastLink = link; ui.sending = false; render(); };
   ui.sending = true;
+  const triggersAgent = !["arch-wish", "promote", "prune"].includes(action?.type);
+  ui.toast = triggersAgent ? `Triggering agent: ${label}...` : `Saving: ${label}...`;
+  ui.toastLink = "";
+  render();
   const result = await postHubAction({ action });
-  if (result.away) return showToast("Hub offline. Run track.mjs serve (or any track command) to enable live clicks.");
+  if (result.away) return showToast("Hub offline. Run track.mjs serve to enable live clicks.");
   if (!result.ok) return showToast(`Action refused (${result.error}).`);
   ui.nudgeId = null;
-  showToast(`Saved & queued for agent: ${label}`);
+  const disp = result.body?.dispatched;
+  if (result.body?.deduped) {
+    showToast(`Already triggered: ${label}`, disp?.link || "");
+  } else if (disp?.mode === "started") {
+    showToast(`▶ Started T3 agent thread: ${label}`, disp.link || "");
+  } else if (disp?.mode === "sent") {
+    showToast(`▶ Sent to agent thread: ${label}`, disp.link || "");
+  } else if (!triggersAgent) {
+    showToast(`Saved: ${label}`);
+  } else {
+    showToast(`Queued for next agent turn: ${label}`);
+  }
   await fetchActiveRepo();
 }
 
@@ -3080,7 +3095,11 @@ async function send() {
   for (const task of tasks.values()) if (answers.some((each) => each.id === task.id)) delete drafts[key(task)];
   keep();
   ui.at = null;
-  tell(`${all ? "All answered, " : ""}${answers.length} saved & queued for agent.`);
+  const disp = result.body?.dispatched;
+  const delivered = disp?.mode === "started"
+    ? "started agent thread"
+    : (disp?.mode === "sent" ? "sent to agent thread" : "saved & queued for agent");
+  tell(`${all ? "All answered, " : ""}${answers.length} ${delivered}.`);
   await fetchActiveRepo();
 }
 
@@ -5040,7 +5059,15 @@ function render() {
 
   const toast = ui.toast ? el("div", "toast",
     el("span", "", ui.toast),
-    (() => { const x = el("button", "act-btn", "Dismiss"); x.onclick = () => { ui.toast = ""; render(); }; return x; })()) : null;
+    el("span", "stall-btns",
+      ui.toastLink ? (() => {
+        const a = el("a", "act-btn primary", "Open thread ↗");
+        a.href = ui.toastLink;
+        a.target = "_blank";
+        a.rel = "noopener";
+        return a;
+      })() : null,
+      (() => { const x = el("button", "act-btn", "Dismiss"); x.onclick = () => { ui.toast = ""; ui.toastLink = ""; render(); }; return x; })())) : null;
 
   const reported = Object.values(spend).reduce((sum, n) => sum + n, 0);
   const worked = all.reduce((sum, task) => sum + (task.kids.length ? 0 : elapsed(task) || 0), 0);

@@ -480,15 +480,33 @@ function resolveHookAgents(target) {
   return [...new Set(list)];
 }
 
+function agyHookFiles(env = process.env) {
+  if (env.WORK_TRACKER_AGY_HOOKS) return [path.resolve(env.WORK_TRACKER_AGY_HOOKS)];
+  const home = env.HOME || os.homedir();
+  const list = [path.join(home, ".gemini", "config", "hooks.json")];
+  const t3Base = path.join(home, ".t3", "userdata", "providers", "antigravity");
+  if (fs.existsSync(t3Base)) {
+    for (const entry of fs.readdirSync(t3Base, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const cfgDir = path.join(t3Base, entry.name, "config");
+      if (fs.existsSync(cfgDir)) list.push(path.join(cfgDir, "hooks.json"));
+    }
+  }
+  return list;
+}
+
 function singleHookStatus(agent, env = process.env) {
   const file = hookPaths(env)[agent];
   const command = hookCommandFor(agent, env);
   if (agent === "agy") {
-    const cfg = readJsonSafe(file, {});
-    const block = cfg?.["work-tracker"];
+    const files = agyHookFiles(env);
     const events = ["SessionStart", "PreInvocation", "PostToolUse"];
-    const active = events.filter((ev) => Array.isArray(block?.[ev]) && block[ev].length > 0);
-    return { agent, file, installed: active.length === events.length, events: active, command };
+    const allOk = files.every((f) => {
+      const cfg = readJsonSafe(f, {});
+      const block = cfg?.["work-tracker"];
+      return events.every((ev) => Array.isArray(block?.[ev]) && block[ev].length > 0);
+    });
+    return { agent, file, files, installed: allOk, events: allOk ? events : [], command };
   }
   const cfg = readJsonSafe(file, {});
   const events = agent === "grok" ? ["PostToolUse", "UserPromptSubmit"] : ["UserPromptSubmit", "PostToolUse"];
@@ -516,13 +534,15 @@ export function installHooks(env = process.env, target = "all") {
     const file = paths[agent];
     const cmd = hookCommandFor(agent, env);
     if (agent === "agy") {
-      const cfg = readJsonSafe(file, {}) || {};
-      cfg["work-tracker"] = {
-        SessionStart: [{ type: "command", command: cmd, timeout: 5 }],
-        PreInvocation: [{ type: "command", command: cmd, timeout: 5 }],
-        PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }],
-      };
-      atomicWriteJson(file, cfg);
+      for (const agyFile of agyHookFiles(env)) {
+        const cfg = readJsonSafe(agyFile, {}) || {};
+        cfg["work-tracker"] = {
+          SessionStart: [{ type: "command", command: cmd, timeout: 5 }],
+          PreInvocation: [{ type: "command", command: cmd, timeout: 5 }],
+          PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }],
+        };
+        atomicWriteJson(agyFile, cfg);
+      }
       continue;
     }
     if (agent === "grok") {
@@ -563,10 +583,13 @@ export function uninstallHooks(env = process.env, target = "all") {
       continue;
     }
     if (agent === "agy") {
-      const cfg = readJsonSafe(file, {}) || {};
-      if ("work-tracker" in cfg) {
-        delete cfg["work-tracker"];
-        atomicWriteJson(file, cfg);
+      for (const agyFile of agyHookFiles(env)) {
+        if (!fs.existsSync(agyFile)) continue;
+        const cfg = readJsonSafe(agyFile, {}) || {};
+        if ("work-tracker" in cfg) {
+          delete cfg["work-tracker"];
+          atomicWriteJson(agyFile, cfg);
+        }
       }
       continue;
     }
