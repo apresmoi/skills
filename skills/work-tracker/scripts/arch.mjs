@@ -964,6 +964,142 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
 
   const kept = new Set(nodes.map((n) => n.id));
   const nodeCluster = new Map(nodes.map((n) => [n.id, n.cluster]));
+
+  // Attach nested children (Packages -> Modules -> Files, Modules -> Files) and compact innerEdges for zoomable circle packing.
+  const innerEdges = [];
+  if (effectiveLevel !== "files") {
+    const fileCycleSet = new Set(scan.fileCycles.flat());
+    const makeFileLeaf = (f, parentCluster) => {
+      const touches = (scan.touchesByFile?.get(f.path) || []).filter((t) => !cutoffMs || t.ms >= cutoffMs);
+      const agents = [...new Set(touches.map((t) => t.agent).filter(Boolean))];
+      const providers = [...new Set(touches.map((t) => t.provider).filter(Boolean))];
+      const wts = [...(scan.dirtyByFile.get(f.path) || [])];
+      const mtime = scan.dirtyMtimeByFile?.get(f.path) || 0;
+      const inWinDirty = wts.length > 0 && (!cutoffMs || (mtime > 0 && mtime >= cutoffMs));
+      if (inWinDirty && !providers.length && scan.soleActiveProvider) providers.push(scan.soleActiveProvider);
+      return {
+        id: f.path,
+        label: path.posix.basename(f.path),
+        shortLabel: path.posix.basename(f.path),
+        cluster: parentCluster,
+        files: 1,
+        loc: f.loc,
+        lang: f.lang,
+        inDeg: f.inDeg,
+        outDeg: f.outDeg,
+        inCycle: fileCycleSet.has(f.path),
+        worktrees: wts,
+        overlap: wts.length > 1,
+        dirtyCount: wts.length,
+        dirtyFiles: wts.length ? [f.path] : [],
+        agents,
+        providers,
+        isFile: true,
+      };
+    };
+
+    const byNode = new Map(nodes.map((n) => [n.id, []]));
+    for (const f of scopedFiles) {
+      const gid = groupOf(f.path);
+      if (byNode.has(gid)) byNode.get(gid).push(f);
+    }
+
+    const nestedIds = new Set();
+    let leafBudget = 520;
+
+    for (const node of nodes) {
+      const memberFiles = byNode.get(node.id) || [];
+      if (effectiveLevel === "subsystems") {
+        const sorted = [...memberFiles].sort((a, b) => ((b.inDeg + b.outDeg) - (a.inDeg + a.outDeg)) || (b.loc - a.loc));
+        const limit = Math.min(36, leafBudget);
+        const picked = sorted.slice(0, limit).map((f) => makeFileLeaf(f, node.id));
+        leafBudget = Math.max(0, leafBudget - picked.length);
+        for (const ch of picked) nestedIds.add(ch.id);
+        node.children = picked;
+        if (sorted.length > picked.length) node.hiddenChildren = sorted.length - picked.length;
+      } else if (effectiveLevel === "packages") {
+        const subMap = new Map();
+        for (const f of memberFiles) {
+          const sid = groupKeyFor(f.path, "subsystems", scan.customLayers);
+          if (!subMap.has(sid)) subMap.set(sid, []);
+          subMap.get(sid).push(f);
+        }
+        // If a package only has 1 subsystem folder (same as package), pack its files directly inside the package ball!
+        if (subMap.size <= 1) {
+          const sorted = [...memberFiles].sort((a, b) => ((b.inDeg + b.outDeg) - (a.inDeg + a.outDeg)) || (b.loc - a.loc));
+          const limit = Math.min(32, leafBudget);
+          const picked = sorted.slice(0, limit).map((f) => makeFileLeaf(f, node.id));
+          leafBudget = Math.max(0, leafBudget - picked.length);
+          for (const ch of picked) nestedIds.add(ch.id);
+          node.children = picked;
+          if (sorted.length > picked.length) node.hiddenChildren = sorted.length - picked.length;
+        } else {
+          const subChildren = [...subMap.entries()].map(([sid, flist]) => {
+            const loc = flist.reduce((s, f) => s + f.loc, 0);
+            const inDeg = flist.reduce((s, f) => s + f.inDeg, 0);
+            const outDeg = flist.reduce((s, f) => s + f.outDeg, 0);
+            const shortLabel = sid.startsWith(`${node.id}/`) ? sid.slice(node.id.length + 1) : sid;
+            const sortedF = [...flist].sort((a, b) => ((b.inDeg + b.outDeg) - (a.inDeg + a.outDeg)) || (b.loc - a.loc));
+            const lim = Math.min(20, leafBudget);
+            const leaves = sortedF.slice(0, lim).map((f) => makeFileLeaf(f, sid));
+            leafBudget = Math.max(0, leafBudget - leaves.length);
+            for (const lf of leaves) nestedIds.add(lf.id);
+            nestedIds.add(sid);
+            return {
+              id: sid,
+              label: sid,
+              shortLabel,
+              cluster: node.id,
+              files: flist.length,
+              loc,
+              lang: leaves[0]?.lang || node.lang,
+              inDeg,
+              outDeg,
+              inCycle: leaves.some((lf) => lf.inCycle),
+              worktrees: [...new Set(leaves.flatMap((lf) => lf.worktrees))],
+              overlap: leaves.some((lf) => lf.overlap),
+              dirtyCount: leaves.reduce((s, lf) => s + lf.dirtyCount, 0),
+              dirtyFiles: leaves.flatMap((lf) => lf.dirtyFiles).slice(0, 6),
+              agents: [...new Set(leaves.flatMap((lf) => lf.agents))],
+              providers: [...new Set(leaves.flatMap((lf) => lf.providers))],
+              isFile: false,
+              children: leaves,
+              ...(sortedF.length > leaves.length ? { hiddenChildren: sortedF.length - leaves.length } : {}),
+            };
+          }).sort((a, b) => ((b.inDeg + b.outDeg) - (a.inDeg + a.outDeg)) || (b.loc - a.loc)).slice(0, 24);
+          node.children = subChildren;
+        }
+      }
+    }
+
+    // Compact innerEdges: file-to-file edges (and sub-module-to-sub-module edges in packages view) for internal & cross-bubble wiring.
+    const seenInner = new Set();
+    if (effectiveLevel === "packages") {
+      const subEdgeCounts = new Map();
+      for (const e of scan.fileEdges) {
+        const sFrom = groupKeyFor(e.from, "subsystems", scan.customLayers);
+        const sTo = groupKeyFor(e.to, "subsystems", scan.customLayers);
+        if (sFrom !== sTo && nestedIds.has(sFrom) && nestedIds.has(sTo)) {
+          const k = `${sFrom}\0${sTo}`;
+          subEdgeCounts.set(k, (subEdgeCounts.get(k) || 0) + 1);
+        }
+      }
+      for (const [k, cnt] of [...subEdgeCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 500)) {
+        const [f, t] = k.split("\0");
+        seenInner.add(k);
+        innerEdges.push([f, t, cnt]);
+      }
+    }
+    for (const e of scan.fileEdges) {
+      if (innerEdges.length >= 1600) break;
+      if (!nestedIds.has(e.from) || !nestedIds.has(e.to)) continue;
+      const k = `${e.from}\0${e.to}`;
+      if (seenInner.has(k)) continue;
+      seenInner.add(k);
+      innerEdges.push([e.from, e.to, 1]);
+    }
+  }
+
   const clusterStats = new Map();
   for (const n of nodes) {
     if (!clusterStats.has(n.cluster)) clusterStats.set(n.cluster, { id: n.cluster, nodes: 0, loc: 0 });
@@ -1021,6 +1157,7 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
     clusters,
     nodes,
     edges: keptEdges,
+    innerEdges,
     cycles,
     fileCyclesCount: scan.fileCycles.length,
     fileCycles: scan.fileCycles.slice(0, 12),

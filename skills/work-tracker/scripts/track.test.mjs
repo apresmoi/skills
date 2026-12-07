@@ -761,6 +761,18 @@ test("polyglot architecture scanner detects JS/Python/Rust imports, cycles, boun
   assert.ok(sub.agentZones.some((z) => z.provider === "gemini" && z.nodes.includes("src/ui") && z.edits === 1));
   assert.ok(sub.violations.some((v) => v.rule === "core-isolation" && v.from === "src/core" && v.to === "src/ui"));
   assert.ok(sub.tree.length >= 3, "expected hierarchical code tree");
+  assert.ok(Array.isArray(coreNode.children) && coreNode.children.length === 2, "module should pack its nested files");
+  assert.ok(coreNode.children.some((c) => c.id === "src/core/engine.ts" && c.isFile && c.agents.includes("claude")));
+  assert.ok(sub.innerEdges.some(([f, t]) => f === "src/core/engine.ts" && t === "src/core/helper.ts"), "expected internal file link");
+  assert.ok(sub.innerEdges.some(([f, t]) => f === "src/core/engine.ts" && t === "src/ui/panel.ts"), "expected cross-module file link");
+
+  // Packages projection packs two nested levels (Packages -> Modules -> Files) for zoomable circle packing.
+  const pkgProj = projectArch(scan, { level: "packages", windowMin: 15 });
+  const srcPkg = pkgProj.nodes.find((n) => n.id === "src");
+  assert.ok(srcPkg && Array.isArray(srcPkg.children) && srcPkg.children.length === 2, "src package should pack core and ui sub-modules");
+  const nestedCore = srcPkg.children.find((c) => c.id === "src/core");
+  assert.ok(nestedCore && !nestedCore.isFile && nestedCore.children?.some((f) => f.id === "src/core/engine.ts"));
+  assert.ok(pkgProj.innerEdges.some(([f, t]) => f === "src/core" && t === "src/ui"), "expected nested sub-module edge");
 
   // Scoped subsystems drill-down keeps module aggregation when multiple sub-modules exist inside a package.
   const scopedSub = projectArch(scan, { level: "subsystems", scope: "src", windowMin: 60 });
