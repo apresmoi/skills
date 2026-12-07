@@ -679,6 +679,16 @@ export function listPending(tracker, { thread = null, all = false, kinds = null 
   });
 }
 
+export function ackActions(tracker, actionIds, by, { env = process.env, cache = null, hub = undefined } = {}) {
+  if (!Array.isArray(actionIds) || !actionIds.length) return;
+  withDrainLock(tracker, () => {
+    for (const actionId of actionIds) {
+      if (actionId) appendRawEvent(tracker, { ack: actionId, by: by || undefined }, env);
+    }
+    writeOfflineSnapshot(tracker, { env, cache, hub });
+  });
+}
+
 // Exact-once delivery: claim matching unacked clicks/answers, append ack rows, return summary lines.
 export function drainPending(tracker, { thread = null, all = false, kinds = null, env = process.env } = {}) {
   return withDrainLock(tracker, () => {

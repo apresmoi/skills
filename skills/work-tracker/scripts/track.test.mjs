@@ -412,6 +412,7 @@ test("2-repo hub acceptance pilot: clicks while idle survive hub restart, drain 
     WORK_TRACKER_STATE_DIR: stateRoot,
     WORK_TRACKER_PORT: "0",
     WORK_TRACKER_IDLE_MS: "30000",
+    WORK_TRACKER_NO_DISPATCH: "1",
   };
   try {
     execFileSync("git", ["init", "-q", repoB]);
@@ -504,6 +505,74 @@ test("2-repo hub acceptance pilot: clicks while idle survive hub restart, drain 
   } finally {
     await stopHub(hubEnv).catch(() => {});
     fs.rmSync(repoB, { recursive: true, force: true });
+  }
+});
+
+test("hub dispatches Arch fix, Discuss, and task steer directly to T3 CLI exact-once with double-click dedupe", async () => {
+  const fakeT3 = path.join(stateRoot, "fake-t3.mjs");
+  const logFile = path.join(stateRoot, "fake-t3-calls.jsonl");
+  fs.writeFileSync(fakeT3, `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args }) + "\\n");
+if (args[0] === "thread" && args[1] === "start") {
+  console.log(JSON.stringify({ threadId: "t3-started-1", link: "https://app.t3.codes/threads/t3-started-1" }));
+} else if (args[0] === "thread" && args[1] === "send") {
+  console.log(JSON.stringify({ threadId: args[3] || "t3-sent", link: "https://app.t3.codes/threads/t3-sent" }));
+} else {
+  process.exit(1);
+}
+`);
+  fs.chmodSync(fakeT3, 0o755);
+
+  const dispEnv = {
+    ...CLEAN_ENV,
+    HOME: stateRoot,
+    WORK_TRACKER_STATE_DIR: stateRoot,
+    WORK_TRACKER_PORT: "0",
+    WORK_TRACKER_IDLE_MS: "30000",
+    WORK_TRACKER_DISPATCH_BIN: fakeT3,
+  };
+  try {
+    const reg = init(root, "Dispatch Repo", dispEnv);
+    add(reg.tracker, "t1", "Active task", { status: "working", thread: "t3-existing" }, dispEnv);
+    const hub = await ensureHub(dispEnv);
+    assert.ok(hub?.port);
+
+    const post = (payload) => fetch(`http://127.0.0.1:${hub.port}/api/repo/${encodeURIComponent(reg.slug)}/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Tracker-Token": hub.token },
+      body: JSON.stringify(payload),
+    }).then((r) => r.json());
+
+    // 1. Clicking Arch fix launches a new T3 thread and acks the action exact-once.
+    const r1 = await post({ action: { type: "arch", mode: "fix", target: "src/core", text: "break cycle" } });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.dispatched?.mode, "started");
+    assert.equal(r1.dispatched?.threadId, "t3-started-1");
+    assert.equal(r1.dispatched?.link, "https://app.t3.codes/threads/t3-started-1");
+    assert.deepEqual(drain(reg.tracker, { all: true, env: dispEnv }), [], "dispatched action must already be acked");
+
+    // 2. Rapid duplicate click within 5s is deduplicated (does not spawn a second thread).
+    const r2 = await post({ action: { type: "arch", mode: "fix", target: "src/core", text: "break cycle" } });
+    assert.equal(r2.deduped, true);
+
+    // 3. Steering a task with a known thread sends straight to that T3 thread.
+    const r3 = await post({ action: { type: "nudge", id: "t1", text: "check edge case" } });
+    assert.equal(r3.dispatched?.mode, "sent");
+
+    // 4. Saving to Wishlist does NOT launch a T3 thread.
+    const r4 = await post({ action: { type: "arch-wish", target: "src/core", title: "Split core", text: "later" } });
+    assert.equal(r4.dispatched, null);
+
+    const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(calls.length, 2, "expected exactly 2 T3 CLI calls (1 start + 1 send, deduped repeat, skipped arch-wish)");
+    assert.equal(calls[0].args[1], "start");
+    assert.match(calls[0].args.at(-1), /Target: src\/core/);
+    assert.equal(calls[1].args[1], "send");
+    assert.equal(calls[1].args[3], "t3-existing");
+  } finally {
+    await stopHub(dispEnv).catch(() => {});
   }
 });
 

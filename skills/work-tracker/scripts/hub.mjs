@@ -2,14 +2,17 @@
 // Lazy local work-tracker hub: serves live folded snapshots, SSE updates,
 // multi-repo overview, and durable click endpoints on 127.0.0.1.
 // Starts on demand and shuts itself down cleanly when idle with no open tabs.
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   RepoCache,
   Refused,
+  ackActions,
   atomicWriteJson,
   getRepo,
   hubVersion,
@@ -50,6 +53,7 @@ const MIME = {
 
 const repos = new Map(); // slug -> { slug, tracker, cache, watcher, timer, usage, usageAt }
 const heartbeats = new Map(); // slug -> Map<key, { at, thread, agent, tool }>
+const recentClicks = new Map(); // dedupeKey -> { at, response }
 const sseClients = new Set(); // { res, repo }
 let lastActivity = Date.now();
 let lastReposMtime = 0;
@@ -231,6 +235,152 @@ function ensureEntry(slug) {
   return entry;
 }
 
+function findT3Bin() {
+  if (process.env.WORK_TRACKER_NO_DISPATCH === "1") return null;
+  if (process.env.WORK_TRACKER_DISPATCH_BIN) {
+    return fs.existsSync(process.env.WORK_TRACKER_DISPATCH_BIN) ? process.env.WORK_TRACKER_DISPATCH_BIN : null;
+  }
+  const home = os.homedir();
+  for (const candidate of [
+    path.join(home, ".local", "bin", "t3"),
+    "/opt/homebrew/bin/t3",
+    "/usr/local/bin/t3",
+  ]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "t3";
+}
+
+function runT3Command(bin, args, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const done = (ok, extra = {}) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ok, stdout: stdout.trim(), stderr: stderr.trim(), ...extra });
+    };
+    let child;
+    try {
+      child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      return done(false, { error: error.message });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill("SIGTERM"); } catch {}
+      done(false, { error: "timeout" });
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (c) => { stdout += c; });
+    child.stderr.on("data", (c) => { stderr += c; });
+    child.on("error", (err) => done(false, { error: err.message }));
+    child.on("close", (code) => done(code === 0, code === 0 ? {} : { error: stderr.trim() || `exit ${code}` }));
+  });
+}
+
+function parseT3Output(stdout) {
+  if (!stdout) return { threadId: null, link: null };
+  try {
+    const j = JSON.parse(stdout);
+    const threadId = j?.threadId || j?.id || j?.thread?.threadId || j?.thread?.id || null;
+    const link = j?.link || j?.thread?.link || null;
+    return { threadId, link };
+  } catch {
+    const first = stdout.split("\n").map((s) => s.trim()).find(Boolean) || null;
+    return { threadId: first, link: null };
+  }
+}
+
+async function dispatchToT3(entry, sent, result) {
+  const bin = findT3Bin();
+  if (!bin) return null;
+  const repoRoot = fs.realpathSync(path.dirname(entry.tracker));
+  entry.cache.sync();
+
+  if (sent.action) {
+    const a = sent.action;
+    if (a.type === "arch-wish" || a.type === "promote" || a.type === "prune") return null;
+
+    if (a.type === "arch") {
+      const isDiscuss = a.mode === "discuss";
+      const target = (a.target || "architecture").trim();
+      const detail = (a.text || result.lines[0] || target).trim();
+      const title = `${isDiscuss ? "Discuss" : "Fix"}: ${target}`.slice(0, 80);
+      const prompt = isDiscuss
+        ? `Triggered from Work Tracker (Arch).\nTarget: ${target}\nDetails: ${detail}\n\nInspect the relevant code and start a concise discussion with the user about options, tradeoffs, and your recommendation. Do not edit code until the user agrees.`
+        : `Triggered from Work Tracker (Arch).\nTarget: ${target}\nDetails: ${detail}\n\nInspect this target, confirm the root cause, and either implement a clean fix or propose a concise plan if it needs a structural decision. Keep .tracker updated as you work.`;
+      const run = await runT3Command(bin, ["thread", "start", "--title", title, "--json", repoRoot, prompt]);
+      if (!run.ok) return null;
+      const { threadId, link } = parseT3Output(run.stdout);
+      return { mode: "started", threadId, link };
+    }
+
+    if (a.type === "discuss") {
+      const item = entry.cache.tasks.get(a.id);
+      const title = `Discuss: ${item?.title || a.id}`.slice(0, 80);
+      const prompt = `Triggered from Work Tracker (Wishlist).\nItem: ${item?.title || a.id}${item?.desc ? `\nDescription: ${item.desc}` : ""}${a.text ? `\nNote from owner: ${a.text}` : ""}\n\nDiscuss this idea concisely with the user (tradeoffs, effort, and recommendation). Do not promote it or edit code yet.`;
+      const run = await runT3Command(bin, ["thread", "start", "--title", title, "--json", repoRoot, prompt]);
+      if (!run.ok) return null;
+      const { threadId, link } = parseT3Output(run.stdout);
+      return { mode: "started", threadId, link };
+    }
+
+    const item = entry.cache.tasks.get(a.id);
+    const existingThread = item?.thread || null;
+    const prompt = `Work tracker update from owner:\n- ${result.lines[0]}`;
+    if (existingThread) {
+      const sentRun = await runT3Command(bin, ["thread", "send", "--json", existingThread, prompt]);
+      if (sentRun.ok) {
+        const { threadId, link } = parseT3Output(sentRun.stdout);
+        return { mode: "sent", threadId: threadId || existingThread, link };
+      }
+    }
+    if (a.type === "nudge" || a.type === "resume" || a.type === "wake") {
+      const title = `Steer: ${item?.title || a.id}`.slice(0, 80);
+      const startRun = await runT3Command(bin, ["thread", "start", "--title", title, "--json", repoRoot, prompt]);
+      if (startRun.ok) {
+        const { threadId, link } = parseT3Output(startRun.stdout);
+        return { mode: "started", threadId, link };
+      }
+    }
+    return null;
+  }
+
+  if (Array.isArray(sent.answers) && sent.answers.length) {
+    const firstItem = entry.cache.tasks.get(sent.answers[0].id);
+    const targetThread = firstItem?.thread || null;
+    const prompt = `Work tracker answers from owner:\n${result.lines.map((l) => `- ${l}`).join("\n")}`;
+    if (targetThread) {
+      const sentRun = await runT3Command(bin, ["thread", "send", "--json", targetThread, prompt]);
+      if (sentRun.ok) {
+        const { threadId, link } = parseT3Output(sentRun.stdout);
+        return { mode: "sent", threadId: threadId || targetThread, link };
+      }
+    }
+    const title = `Answer: ${firstItem?.title || sent.answers[0].id}`.slice(0, 80);
+    const startRun = await runT3Command(bin, ["thread", "start", "--title", title, "--json", repoRoot, "-"], prompt);
+    if (startRun.ok) {
+      const { threadId, link } = parseT3Output(startRun.stdout);
+      return { mode: "started", threadId, link };
+    }
+  }
+  return null;
+}
+
+function dedupeKeyFor(slug, sent) {
+  if (sent.action) {
+    const a = sent.action;
+    return `${slug}|act|${a.type}|${a.mode || ""}|${a.id || ""}|${a.target || ""}|${(a.text || "").trim()}`;
+  }
+  if (Array.isArray(sent.answers)) {
+    return `${slug}|ans|${JSON.stringify(sent.answers)}`;
+  }
+  return null;
+}
+
 function readBody(req, limit = 128 * 1024) {
   return new Promise((resolve, reject) => {
     let body = "";
@@ -400,12 +550,27 @@ const server = http.createServer(async (req, res) => {
         if (!isAuthed(req, url, sent?.token)) return sendJson(req, res, 403, { error: "wrong token" });
         const entry = ensureEntry(slug);
         if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+        const dKey = dedupeKeyFor(slug, sent);
+        const nowMs = Date.now();
+        if (dKey) {
+          for (const [k, v] of recentClicks) if (nowMs - v.at > 5000) recentClicks.delete(k);
+          const dup = recentClicks.get(dKey);
+          if (dup && nowMs - dup.at <= 5000) {
+            return sendJson(req, res, 200, { ...dup.response, deduped: true });
+          }
+        }
         const hubRef = { port: activePort, token: TOKEN, slug };
         const result = sent.action
           ? recordAction(entry.tracker, sent.action, { cache: entry.cache, hub: hubRef })
           : recordAnswers(entry.tracker, sent.answers, { cache: entry.cache, hub: hubRef });
+        const dispatched = await dispatchToT3(entry, sent, result);
+        if (dispatched) {
+          ackActions(entry.tracker, result.actionIds, `t3:${dispatched.threadId || "dispatched"}`, { cache: entry.cache, hub: hubRef });
+        }
         broadcast("update", { slug, rev: entry.cache.rev, lastTs: entry.cache.lastTs }, slug);
-        return sendJson(req, res, 200, { ok: true, ...result, rev: entry.cache.rev });
+        const payload = { ok: true, ...result, dispatched, rev: entry.cache.rev };
+        if (dKey) recentClicks.set(dKey, { at: Date.now(), response: payload });
+        return sendJson(req, res, 200, payload);
       } catch (error) {
         return sendJson(req, res, error instanceof Refused ? 400 : 400, { error: error.message });
       }
