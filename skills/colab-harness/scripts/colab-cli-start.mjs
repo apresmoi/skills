@@ -63,7 +63,8 @@ let up = null;
 for (const gpu of wanted) {
   const name = nameFor(gpu, live);
   log(`asking for ${gpu} as ${name}`);
-  const made = await colab("new", "-s", name, "--gpu", gpu, ...(["A100", "T4"].includes(gpu) ? ["--high-mem"] : []));
+  // Standard shape only: high-RAM shapes are scarcer and Colab answers 503 for them more often.
+  const made = await colab("new", "-s", name, "--gpu", gpu, ...(process.env.COLAB_HIGH_MEM ? ["--high-mem"] : []));
   if (!/Session READY/.test(made)) { log(`${gpu}: ${made.match(/\[colab\] (Backend[^\n]*)/)?.[1]?.slice(0, 120) ?? made.trim().split("\n").pop()}`); continue; }
   const dir = path.join(HOME, "cli-start"); await mkdir(dir, { recursive: true, mode: 0o700 });
   const secrets = path.join(dir, `${name}.keys.json`), code = path.join(dir, `${name}.py`);
