@@ -924,12 +924,21 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
       clusterLevel = (subCount <= 14 || pkgCount < 3) ? "subsystems" : "packages";
     }
   }
+  const shortFileLabel = (relPath) => {
+    const base = path.posix.basename(relPath);
+    if (/^(index\.[jt]sx?|index\.mjs|index\.cjs|mod\.rs|lib\.rs|__init__\.py|main\.[a-z]+)$/i.test(base)) {
+      const parent = path.posix.basename(path.posix.dirname(relPath));
+      if (parent && parent !== "." && parent !== "src") return `${parent}/${base}`;
+    }
+    return base;
+  };
+  const customLayerIds = new Set((scan.customLayers || []).map((l) => l.id));
   const nodes = [...groups.values()]
     .map((g) => {
       const topLang = Object.entries(g.langs).sort((a, b) => b[1] - a[1])[0]?.[0] || "";
       const wts = [...g.worktrees];
-      const cluster = groupKeyFor(g.id, clusterLevel, scan.customLayers);
-      let shortLabel = g.label;
+      const cluster = customLayerIds.has(g.id) ? g.id : groupKeyFor(g.id, clusterLevel, scan.customLayers);
+      let shortLabel = g.isFile ? shortFileLabel(g.id) : g.label;
       if (effectiveLevel === "subsystems" && cluster && g.id.startsWith(`${cluster}/`)) {
         shortLabel = g.id.slice(cluster.length + 1);
       }
@@ -980,7 +989,7 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
       return {
         id: f.path,
         label: path.posix.basename(f.path),
-        shortLabel: path.posix.basename(f.path),
+        shortLabel: shortFileLabel(f.path),
         cluster: parentCluster,
         files: 1,
         loc: f.loc,
@@ -1118,7 +1127,7 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
       crossCluster: nodeCluster.get(e.from) !== nodeCluster.get(e.to),
     }));
 
-  const agentZones = [...zoneMap.values()]
+  const rawZones = [...zoneMap.values()]
     .map((z) => {
       const zoneNodes = [...z.nodes].filter((id) => kept.has(id));
       return {
@@ -1136,7 +1145,11 @@ export function projectArch(scan, { level = "subsystems", scope = "", windowMin 
         inferred: z.inferred,
       };
     })
-    .filter((z) => z.nodes.length > 0)
+    .filter((z) => z.nodes.length > 0);
+  const realAgentZones = rawZones.filter((z) => z.provider !== "dirty");
+  const dirtyZones = rawZones.filter((z) => z.provider === "dirty");
+  // Keep floating badges crisp: always show real agent zones, and only show unattributed git-dirty bubbles if <= 2 clusters (avoid plastering 10 dirty banners across a refactor).
+  const agentZones = [...realAgentZones, ...(dirtyZones.length <= 2 ? dirtyZones : [])]
     .sort((a, b) => (Number(b.provider !== "dirty") - Number(a.provider !== "dirty")) || (b.edits - a.edits) || (b.reads - a.reads));
 
   const overlaps = nodes.filter((n) => n.overlap).map((n) => ({ id: n.id, worktrees: n.worktrees, dirtyCount: n.dirtyCount }));

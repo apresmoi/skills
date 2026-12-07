@@ -785,6 +785,7 @@ test("polyglot architecture scanner detects JS/Python/Rust imports, cycles, boun
   assert.ok(filesProj.clusters.length >= 3, "expected >=3 clusters in files projection");
   const engineFile = filesProj.nodes.find((n) => n.id === "src/core/engine.ts");
   assert.equal(engineFile?.cluster, "src/core");
+  assert.equal(filesProj.nodes.find((n) => n.id === "py/pkg/__init__.py")?.shortLabel, "pkg/__init__.py");
   const crossEdge = filesProj.edges.find((e) => e.from === "src/core/engine.ts" && e.to === "src/ui/panel.ts");
   const intraEdge = filesProj.edges.find((e) => e.from === "src/core/engine.ts" && e.to === "src/core/helper.ts");
   assert.equal(crossEdge?.crossCluster, true);

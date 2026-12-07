@@ -96,6 +96,22 @@ T arch --import custom-arch.json               # load semantic layers, rules, or
 
 By default, `arch.mjs` scans JS/TS/Astro/Svelte/Vue, Python, Rust, Go, C/C++/Obj-C, and Ruby imports automatically. Any agent can also write `.tracker/arch.json` to add semantic domain layers (`layers: [{ id, label, desc, paths }]`), boundary rules (`rules: [{ name, from, to, severity, comment }]`), or custom analyzer edges (`edges: [{ from, to }]`) for any language or toolchain. Clicking `Ask agent to fix`, `Discuss`, or `+ Wishlist` on any node, loop, or warning queues it durably to the active agent.
 
+### Unentangle a repo (dependency cleanup playbook)
+
+When the `Arch` tab shows loops, heavy cross-imports, or oversized hotspot files, untangle the codebase in this order (never jump straight to moving files at random):
+
+1. **Map the baseline first.** Run `T arch` (or `dependency-cruiser --output-type json` for JS/TS) and list four concrete metrics before editing: file cycles, hidden **folder-level zig-zag cycles** (folder A imports file X in B while file Y in B imports folder A), cross-folder deep imports, and top LOC/fan-out hotspots. Note that a shared leaf core with high incoming and zero outgoing imports is healthy (Stable Dependencies principle), not a bug.
+2. **Break loops first (strict downward DAG).** Eliminate every file cycle and folder cycle before touching style or file size:
+   - Separate top-level app shells from shared base utilities (`shared/` or `primitives/`) so lower layers never import back up to the root folder.
+   - Extract shared subsystems out of tangled peer features (for example, move a shared 3D viewport or data-path helper into its own lower layer `scene/` or `paths`) so sibling features never import each other.
+   - Move leaked helpers (like `errorText` sitting inside `connections/`) down to `shared/` so UI and features never reach into transport/connection internals.
+3. **Seal module boundaries (Public Facades) and simplify imports.** Give every layer and domain folder one explicit public door (`index.ts` / `index.js` / `__init__.py` / `mod.rs`):
+   - External callers import ONLY through a module's public facade; forbid deep imports into private sub-files.
+   - Sibling files inside the same folder still import each other directly (never through their own `index`), which avoids intra-folder cycles.
+   - Keep heavy or lazy-loaded domains (such as 3D/WASM code) out of base `shared/` facades so code-splitting stays intact.
+4. **Split god files and thin the top shell.** Once the dependency direction is clean, decompose oversized components and monolithic routers (high LOC + high fan-out) into cohesive sub-modules (`commands/*`, focused hooks, dedicated scene/toolbar pieces) while keeping all public APIs and test assertions intact.
+5. **Lock boundaries in CI (architecture fitness tests).** Check in automated rules (such as `.dependency-cruiser.cjs` blocking cycles, upward layer imports, cross-feature imports, deep internal imports, and orphan dead files), wire `check:deps` into local `check` and CI (for npm workspaces in CI, include `--include-workspace-root` so root devDependencies install), and refresh `.tracker/arch.json` with `T arch --from-depcruise` plus semantic `layers`.
+
 `T budget claude 300M` sets a provider's token budget, so the page can show the
 percent of that subscription used. Without a budget it shows each provider's share of the spend.
 
