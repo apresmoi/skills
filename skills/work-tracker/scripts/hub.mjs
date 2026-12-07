@@ -293,25 +293,49 @@ function logDispatch(record) {
   } catch {}
 }
 
-async function resolveT3Model(bin, repoRoot) {
-  if (process.env.WORK_TRACKER_T3_PROVIDER && process.env.WORK_TRACKER_T3_MODEL) {
-    return { provider: process.env.WORK_TRACKER_T3_PROVIDER, model: process.env.WORK_TRACKER_T3_MODEL, linkPrefix: null };
-  }
+async function fetchT3Threads(bin, repoRoot, { force = false } = {}) {
   const now = Date.now();
   const cached = t3ProjectModelCache.get(repoRoot);
-  if (cached && now - cached.at < 60_000) return cached;
-  let picked = { at: now, provider: null, model: null, linkPrefix: null };
+  if (!force && cached && now - cached.at < 8_000) return cached;
+  let picked = {
+    at: now,
+    threads: [],
+    active: null,
+    provider: process.env.WORK_TRACKER_T3_PROVIDER || null,
+    model: process.env.WORK_TRACKER_T3_MODEL || null,
+    linkPrefix: null,
+  };
   const listRun = await runT3Command(bin, ["thread", "list", "--project", repoRoot, "--json"], 6000);
   if (listRun.ok && listRun.stdout) {
     try {
       const rows = JSON.parse(listRun.stdout);
       if (Array.isArray(rows)) {
-        const recent = rows.find((r) => r?.providerInstanceId && r?.model);
-        if (recent) {
-          picked.provider = recent.providerInstanceId;
-          picked.model = recent.model;
+        const visible = rows
+          .filter((r) => r?.threadId && !r.archivedAt)
+          .map((r) => ({
+            threadId: r.threadId,
+            title: r.title || r.threadId,
+            status: r.status || "idle",
+            settled: Boolean(r.settled),
+            provider: r.providerInstanceId || null,
+            model: r.model || null,
+            link: r.link || null,
+          }));
+        picked.threads = visible.slice(0, 12);
+        const liveStatuses = new Set(["running", "starting", "queued", "waiting"]);
+        picked.active =
+          visible.find((r) => !r.settled && liveStatuses.has(r.status))
+          || visible.find((r) => !r.settled)
+          || visible[0]
+          || null;
+        if (!picked.provider || !picked.model) {
+          const withModel = visible.find((r) => r.provider && r.model);
+          if (withModel) {
+            picked.provider = withModel.provider;
+            picked.model = withModel.model;
+          }
         }
-        const withLink = rows.find((r) => typeof r?.link === "string" && r.link.includes("/threads/"));
+        const withLink = visible.find((r) => typeof r.link === "string" && r.link.includes("/threads/"));
         if (withLink) {
           const idx = withLink.link.lastIndexOf("/");
           if (idx > 0) picked.linkPrefix = withLink.link.slice(0, idx + 1);
@@ -336,23 +360,70 @@ function parseT3Output(stdout, linkPrefix = null) {
   }
 }
 
-async function startT3Thread(bin, repoRoot, title, prompt) {
-  const modelInfo = await resolveT3Model(bin, repoRoot);
+async function startT3Thread(bin, repoRoot, info, title, prompt) {
   const args = ["thread", "start", "--title", title];
-  if (modelInfo.provider && modelInfo.model) {
-    args.push("--provider", modelInfo.provider, "--model", modelInfo.model);
+  if (info.provider && info.model) {
+    args.push("--provider", info.provider, "--model", info.model);
   }
   args.push("--json", repoRoot, prompt);
   const run = await runT3Command(bin, args);
   if (!run.ok) return { ok: false, error: run.error || "t3 thread start failed" };
-  const { threadId, link } = parseT3Output(run.stdout, modelInfo.linkPrefix);
-  return { ok: true, mode: "started", threadId, link, provider: modelInfo.provider, model: modelInfo.model };
+  const { threadId, link } = parseT3Output(run.stdout, info.linkPrefix);
+  t3ProjectModelCache.delete(repoRoot);
+  return { ok: true, mode: "started", threadId, title, link, provider: info.provider, model: info.model };
+}
+
+// Route to the project's existing active T3 thread by default; only start a new thread if explicitly asked or none exist.
+async function deliverToT3(bin, repoRoot, { preferredThread = null, explicitTarget = null, title, prompt, allowStart = true }) {
+  const info = await fetchT3Threads(bin, repoRoot);
+  const findMeta = (id) => info.threads.find((t) => t.threadId === id) || null;
+
+  if (explicitTarget === "__new__") {
+    return startT3Thread(bin, repoRoot, info, title, prompt);
+  }
+
+  const trySend = async (targetId) => {
+    const run = await runT3Command(bin, ["thread", "send", "--json", targetId, prompt]);
+    if (!run.ok) return { ok: false, error: run.error || "t3 thread send failed" };
+    const meta = findMeta(targetId);
+    const parsed = parseT3Output(run.stdout, info.linkPrefix);
+    return {
+      ok: true,
+      mode: "sent",
+      threadId: parsed.threadId || targetId,
+      title: meta?.title || null,
+      link: parsed.link || meta?.link || null,
+      provider: meta?.provider || info.provider,
+      model: meta?.model || info.model,
+    };
+  };
+
+  if (explicitTarget) {
+    return trySend(explicitTarget);
+  }
+
+  const candidates = [];
+  if (preferredThread) candidates.push(preferredThread);
+  if (info.active?.threadId && !candidates.includes(info.active.threadId)) candidates.push(info.active.threadId);
+
+  let lastErr = null;
+  for (const cand of candidates) {
+    const sent = await trySend(cand);
+    if (sent.ok) return sent;
+    lastErr = sent.error;
+  }
+
+  if (allowStart && !info.threads.length) {
+    return startT3Thread(bin, repoRoot, info, title, prompt);
+  }
+  return { ok: false, error: lastErr || "no active T3 thread found for project" };
 }
 
 async function dispatchToT3(entry, sent, result) {
   const bin = findT3Bin();
   if (!bin) return { dispatched: null, error: null };
   const repoRoot = fs.realpathSync(path.dirname(entry.tracker));
+  const explicitTarget = typeof sent.targetThread === "string" && sent.targetThread.trim() ? sent.targetThread.trim() : null;
   entry.cache.sync();
 
   const finish = (res, kind) => {
@@ -363,12 +434,22 @@ async function dispatchToT3(entry, sent, result) {
       ok: Boolean(res?.ok),
       mode: res?.mode || null,
       threadId: res?.threadId || null,
+      title: res?.title || null,
       provider: res?.provider || null,
       model: res?.model || null,
       error: res?.ok ? null : (res?.error || null),
     });
     if (res?.ok) {
-      return { dispatched: { mode: res.mode, threadId: res.threadId, link: res.link, model: res.model || null }, error: null };
+      return {
+        dispatched: {
+          mode: res.mode,
+          threadId: res.threadId,
+          title: res.title || null,
+          link: res.link,
+          model: res.model || null,
+        },
+        error: null,
+      };
     }
     return { dispatched: null, error: res?.error || null };
   };
@@ -385,48 +466,39 @@ async function dispatchToT3(entry, sent, result) {
       const prompt = isDiscuss
         ? `Triggered from Work Tracker (Arch).\nTarget: ${target}\nDetails: ${detail}\n\nInspect the relevant code and start a concise discussion with the user about options, tradeoffs, and your recommendation. Do not edit code until the user agrees.`
         : `Triggered from Work Tracker (Arch).\nTarget: ${target}\nDetails: ${detail}\n\nInspect this target, confirm the root cause, and either implement a clean fix or propose a concise plan if it needs a structural decision. Keep .tracker updated as you work.`;
-      return finish(await startT3Thread(bin, repoRoot, title, prompt), `arch-${isDiscuss ? "discuss" : "fix"}`);
+      return finish(await deliverToT3(bin, repoRoot, { explicitTarget, title, prompt }), `arch-${isDiscuss ? "discuss" : "fix"}`);
     }
 
     if (a.type === "discuss") {
       const item = entry.cache.tasks.get(a.id);
       const title = `Discuss: ${item?.title || a.id}`.slice(0, 80);
       const prompt = `Triggered from Work Tracker (Wishlist).\nItem: ${item?.title || a.id}${item?.desc ? `\nDescription: ${item.desc}` : ""}${a.text ? `\nNote from owner: ${a.text}` : ""}\n\nDiscuss this idea concisely with the user (tradeoffs, effort, and recommendation). Do not promote it or edit code yet.`;
-      return finish(await startT3Thread(bin, repoRoot, title, prompt), "discuss");
+      return finish(await deliverToT3(bin, repoRoot, { explicitTarget, title, prompt }), "discuss");
     }
 
     const item = entry.cache.tasks.get(a.id);
-    const existingThread = item?.thread || null;
     const prompt = `Work tracker update from owner:\n- ${result.lines[0]}`;
-    if (existingThread) {
-      const sentRun = await runT3Command(bin, ["thread", "send", "--json", existingThread, prompt]);
-      if (sentRun.ok) {
-        const modelInfo = await resolveT3Model(bin, repoRoot);
-        const { threadId, link } = parseT3Output(sentRun.stdout, modelInfo.linkPrefix);
-        return finish({ ok: true, mode: "sent", threadId: threadId || existingThread, link }, a.type);
-      }
-    }
-    if (a.type === "nudge" || a.type === "resume" || a.type === "wake") {
-      const title = `Steer: ${item?.title || a.id}`.slice(0, 80);
-      return finish(await startT3Thread(bin, repoRoot, title, prompt), a.type);
-    }
-    return { dispatched: null, error: null };
+    const allowStart = a.type === "nudge" || a.type === "resume" || a.type === "wake";
+    const title = `Steer: ${item?.title || a.id}`.slice(0, 80);
+    return finish(await deliverToT3(bin, repoRoot, {
+      preferredThread: item?.thread || null,
+      explicitTarget,
+      title,
+      prompt,
+      allowStart,
+    }), a.type);
   }
 
   if (Array.isArray(sent.answers) && sent.answers.length) {
     const firstItem = entry.cache.tasks.get(sent.answers[0].id);
-    const targetThread = firstItem?.thread || null;
     const prompt = `Work tracker answers from owner:\n${result.lines.map((l) => `- ${l}`).join("\n")}`;
-    if (targetThread) {
-      const sentRun = await runT3Command(bin, ["thread", "send", "--json", targetThread, prompt]);
-      if (sentRun.ok) {
-        const modelInfo = await resolveT3Model(bin, repoRoot);
-        const { threadId, link } = parseT3Output(sentRun.stdout, modelInfo.linkPrefix);
-        return finish({ ok: true, mode: "sent", threadId: threadId || targetThread, link }, "answer");
-      }
-    }
     const title = `Answer: ${firstItem?.title || sent.answers[0].id}`.slice(0, 80);
-    return finish(await startT3Thread(bin, repoRoot, title, prompt), "answer");
+    return finish(await deliverToT3(bin, repoRoot, {
+      preferredThread: firstItem?.thread || null,
+      explicitTarget,
+      title,
+      prompt,
+    }), "answer");
   }
   return { dispatched: null, error: null };
 }
@@ -580,6 +652,17 @@ const server = http.createServer(async (req, res) => {
       const refresh = url.searchParams.get("refresh") === "1";
       const scan = loadArch(entry, { refresh });
       return sendJson(req, res, 200, projectArch(scan, { level, scope, windowMin }));
+    }
+
+    if (req.method === "GET" && sub === "threads") {
+      if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
+      const entry = ensureEntry(slug);
+      if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+      const bin = findT3Bin();
+      if (!bin) return sendJson(req, res, 200, { threads: [], active: null });
+      const repoRoot = fs.realpathSync(path.dirname(entry.tracker));
+      const info = await fetchT3Threads(bin, repoRoot, { force: url.searchParams.get("refresh") === "1" });
+      return sendJson(req, res, 200, { threads: info.threads, active: info.active });
     }
 
     if (req.method === "GET" && sub.startsWith("media/")) {
