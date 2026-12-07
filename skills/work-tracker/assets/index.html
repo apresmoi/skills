@@ -3453,10 +3453,106 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
       }
     }
 
-    // Place columns left-to-right with generous breathing space!
-    // In 2D: vertical stack per column. In 3D: use BOTH Y and Z (full YZ plane ring per layer stratum) to separate clusters cleanly!
+    // In 3D: use ALL THREE degrees of freedom via Concentric 3D Spherical Shells + Full 3D Volumetric Force!
+    // Core layers sit at the center nucleus, middle layers fill the 3D mantle, and Entry layers orbit the outer crust.
+    if (dim === "3d") {
+      const avgRad = connected.reduce((s, c) => s + (clusterRadii.get(c) || 24), 0) / Math.max(1, connected.length);
+      const shellStep = Math.max(66, avgRad * 1.38 + 34);
+      const coreMulti = (cols[maxRank]?.length || 0) > 1;
+      const shellRadiusOf = (r) => {
+        const fromCore = maxRank - r;
+        if (fromCore === 0) return coreMulti ? Math.max(58, avgRad * 1.4 + 26) : 0;
+        return (coreMulti ? 58 : 0) + fromCore * shellStep;
+      };
+
+      const pts = connected.map((cid, i) => {
+        const r = rank.get(cid) || 0;
+        const targetR = shellRadiusOf(r);
+        const rad = clusterRadii.get(cid) || 24;
+        // Full 3D Fibonacci sphere initial seeding across X, Y, AND Z (never a flat line!).
+        const y3 = connected.length === 1 ? 0 : 1 - ((i + 0.5) / connected.length) * 2;
+        const rr = Math.sqrt(Math.max(0, 1 - y3 * y3));
+        const th = i * 2.399963229728653;
+        return {
+          cid, r, rad, targetR,
+          x: Math.cos(th) * rr * Math.max(12, targetR),
+          y: y3 * Math.max(12, targetR),
+          z: Math.sin(th) * rr * Math.max(12, targetR),
+          vx: 0, vy: 0, vz: 0,
+        };
+      });
+      const ptById = new Map(pts.map((p) => [p.cid, p]));
+      const cLinks = edges.map((e) => ({ a: ptById.get(e.f), b: ptById.get(e.t), w: Math.min(3.5, 1 + Math.log2(e.w || 1)) })).filter((l) => l.a && l.b);
+
+      for (let step = 0; step < 96; step++) {
+        const cool = 1 - step / 106;
+        // Strong all-pairs 3D volumetric repulsion pushes clusters across all 3 axes (X, Y, Z).
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i];
+          for (let j = i + 1; j < pts.length; j++) {
+            const b = pts[j];
+            let dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < 1) { dx = 1; dy = 0.7; dz = -0.5; d2 = 1.74; }
+            const d = Math.sqrt(d2);
+            const minD = a.rad + b.rad + 52;
+            let f = (4600 / (d2 + 180)) * cool;
+            if (d < minD) f += ((minD - d) / d) * 0.42;
+            const fx = (dx / d) * f, fy = (dy / d) * f, fz = (dz / d) * f;
+            a.vx -= fx; a.vy -= fy; a.vz -= fz;
+            b.vx += fx; b.vy += fy; b.vz += fz;
+          }
+        }
+        // Weighted 3D dependency springs align connected clusters cleanly along radial corridors.
+        for (const l of cLinks) {
+          const dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, dz = l.b.z - l.a.z;
+          const d = Math.hypot(dx, dy, dz) || 1;
+          const rest = Math.max(l.a.rad + l.b.rad + 42, Math.abs(l.a.targetR - l.b.targetR) * 1.05);
+          const f = ((d - rest) / d) * 0.055 * l.w * cool;
+          l.a.vx += dx * f; l.a.vy += dy * f; l.a.vz += dz * f;
+          l.b.vx -= dx * f; l.b.vy -= dy * f; l.b.vz -= dz * f;
+        }
+        // Radial spherical-shell tether keeps Core inside, middle layers in mantle, and Entry layers on outer crust.
+        for (const p of pts) {
+          if (p.targetR === 0) {
+            p.vx -= p.x * 0.22; p.vy -= p.y * 0.22; p.vz -= p.z * 0.22;
+          } else {
+            const rNow = Math.hypot(p.x, p.y, p.z) || 1;
+            const pull = ((p.targetR - rNow) / rNow) * 0.16;
+            p.vx += p.x * pull; p.vy += p.y * pull; p.vz += p.z * pull;
+          }
+          p.vx *= 0.74; p.vy *= 0.74; p.vz *= 0.74;
+          p.x += Math.max(-20, Math.min(20, p.vx));
+          p.y += Math.max(-20, Math.min(20, p.vy));
+          p.z += Math.max(-20, Math.min(20, p.vz));
+        }
+      }
+
+      let outerShellR = 60;
+      for (const p of pts) {
+        const cKey = colorKeyOf(p.cid);
+        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : p.r;
+        const ex = Math.hypot(p.x, p.y, p.z) + p.rad;
+        if (ex > outerShellR) outerShellR = ex;
+        anchors.set(p.cid, { x: p.x, y: p.y, z: p.z, idx, rank: p.r, isolated: false, radius: p.rad });
+      }
+      const shellRadii = { inner: coreMulti ? 58 : Math.min(72, shellStep * 0.65), outer: outerShellR };
+      if (isolated.length) {
+        const isoR = outerShellR + 68;
+        isolated.forEach((cid, i) => {
+          const rad = clusterRadii.get(cid) || 18;
+          const ang = (i / Math.max(1, isolated.length)) * Math.PI * 2;
+          const cKey = colorKeyOf(cid);
+          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
+          anchors.set(cid, { x: Math.cos(ang) * isoR, y: Math.sin(ang * 2) * 32, z: Math.sin(ang) * isoR, idx, rank: -1, isolated: true, radius: rad });
+        });
+      }
+      return { anchors, maxRank, isLayered: true, is3dShells: true, shellRadii, colMeta: [], shelfDividerY: null };
+    }
+
+    // 2D: Place columns left-to-right with generous breathing space so every cluster and river of links reads cleanly!
     const colWidths = cols.map((col) => Math.max(40, ...col.map((c) => (clusterRadii.get(c) || 24) * 2)));
-    const gapX = dim === "3d" ? 118 : 104;
+    const gapX = 104;
     const totalW = colWidths.reduce((s, w) => s + w, 0) + Math.max(0, cols.length - 1) * gapX;
     let curX = -totalW / 2;
     let maxY = 44;
@@ -3466,70 +3562,23 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
       const colW = colWidths[r];
       const cx = curX + colW / 2;
       curX += colW + gapX;
-
-      if (dim === "3d") {
-        let planeR = 0;
-        if (col.length === 1) {
-          const cid = col[0];
-          const rad = clusterRadii.get(cid) || 24;
-          const cKey = colorKeyOf(cid);
-          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
-          planeR = rad + 14;
-          if (rad > maxY) maxY = rad;
-          anchors.set(cid, { x: cx, y: 0, z: 0, idx, rank: r, isolated: false, radius: rad });
-        } else if (col.length === 2) {
-          const r0 = clusterRadii.get(col[0]) || 24;
-          const r1 = clusterRadii.get(col[1]) || 24;
-          const sep = Math.max(56, (r0 + r1) * 0.72 + 24);
-          planeR = sep * 1.12 + Math.max(r0, r1);
-          const flip = r % 2 === 0 ? 1 : -1;
-          col.forEach((cid, i) => {
-            const rad = clusterRadii.get(cid) || 24;
-            const sgn = i === 0 ? -1 : 1;
-            const cy = sgn * sep * 0.78;
-            const cz = sgn * flip * sep * 0.88;
-            if (Math.abs(cy) + rad > maxY) maxY = Math.abs(cy) + rad;
-            const cKey = colorKeyOf(cid);
-            const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
-            anchors.set(cid, { x: cx, y: cy, z: cz, idx, rank: r, isolated: false, radius: rad });
-          });
-        } else {
-          const perim = col.reduce((s, c) => s + (clusterRadii.get(c) || 24) * 2 + 46, 0);
-          const ringR = Math.max(82, perim / (Math.PI * 2));
-          const maxClusterR = Math.max(24, ...col.map((c) => clusterRadii.get(c) || 24));
-          planeR = ringR + maxClusterR;
-          const phase = (r % 2) * (Math.PI / col.length);
-          col.forEach((cid, i) => {
-            const rad = clusterRadii.get(cid) || 24;
-            const ang = (i / col.length) * Math.PI * 2 - Math.PI / 2 + phase;
-            const cy = Math.sin(ang) * ringR;
-            const cz = Math.cos(ang) * ringR;
-            if (Math.abs(cy) + rad > maxY) maxY = Math.abs(cy) + rad;
-            const cKey = colorKeyOf(cid);
-            const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
-            anchors.set(cid, { x: cx, y: cy, z: cz, idx, rank: r, isolated: false, radius: rad });
-          });
-        }
-        colMeta.push({ rank: r, x: cx, width: colW, planeR });
-      } else {
-        colMeta.push({ rank: r, x: cx, width: colW, planeR: 0 });
-        const gapY = 56;
-        const heights = col.map((c) => (clusterRadii.get(c) || 24) * 2);
-        const totalH = heights.reduce((s, h) => s + h, 0) + Math.max(0, col.length - 1) * gapY;
-        let curY = -totalH / 2;
-        col.forEach((cid, i) => {
-          const rad = clusterRadii.get(cid) || 24;
-          const cy = curY + rad;
-          curY += rad * 2 + gapY;
-          if (cy + rad > maxY) maxY = cy + rad;
-          const cKey = colorKeyOf(cid);
-          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
-          anchors.set(cid, { x: cx, y: cy, z: 0, idx, rank: r, isolated: false, radius: rad });
-        });
-      }
+      colMeta.push({ rank: r, x: cx, width: colW, planeR: 0 });
+      const gapY = 56;
+      const heights = col.map((c) => (clusterRadii.get(c) || 24) * 2);
+      const totalH = heights.reduce((s, h) => s + h, 0) + Math.max(0, col.length - 1) * gapY;
+      let curY = -totalH / 2;
+      col.forEach((cid) => {
+        const rad = clusterRadii.get(cid) || 24;
+        const cy = curY + rad;
+        curY += rad * 2 + gapY;
+        if (cy + rad > maxY) maxY = cy + rad;
+        const cKey = colorKeyOf(cid);
+        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
+        anchors.set(cid, { x: cx, y: cy, z: 0, idx, rank: r, isolated: false, radius: rad });
+      });
     });
 
-    // Place 0-link isolated clusters quietly along the bottom (horizontal shelf in 2D, XZ floor ring in 3D).
+    // Place 0-link isolated clusters quietly in a neat horizontal dock along the bottom, completely out of the dependency flow!
     let shelfDividerY = null;
     if (isolated.length) {
       const gapIso = 34;
@@ -3537,28 +3586,17 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
       const maxIsoR = Math.max(18, ...isolated.map((c) => clusterRadii.get(c) || 18));
       shelfDividerY = maxY + 32;
       const shelfY = shelfDividerY + maxIsoR + 30;
-      if (dim === "3d") {
-        const floorR = Math.max(85, isoW / (Math.PI * 2));
-        isolated.forEach((cid, i) => {
-          const rad = clusterRadii.get(cid) || 18;
-          const ang = (i / Math.max(1, isolated.length)) * Math.PI * 2;
-          const cKey = colorKeyOf(cid);
-          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
-          anchors.set(cid, { x: Math.cos(ang) * floorR, y: shelfY, z: Math.sin(ang) * floorR * 0.72, idx, rank: -1, isolated: true, radius: rad });
-        });
-      } else {
-        let ix = -isoW / 2;
-        isolated.forEach((cid, i) => {
-          const rad = clusterRadii.get(cid) || 18;
-          const cx = ix + rad;
-          ix += rad * 2 + gapIso;
-          const cKey = colorKeyOf(cid);
-          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
-          anchors.set(cid, { x: cx, y: shelfY, z: 0, idx, rank: -1, isolated: true, radius: rad });
-        });
-      }
+      let ix = -isoW / 2;
+      isolated.forEach((cid, i) => {
+        const rad = clusterRadii.get(cid) || 18;
+        const cx = ix + rad;
+        ix += rad * 2 + gapIso;
+        const cKey = colorKeyOf(cid);
+        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
+        anchors.set(cid, { x: cx, y: shelfY, z: 0, idx, rank: -1, isolated: true, radius: rad });
+      });
     }
-    return { anchors, maxRank, isLayered: true, colMeta, shelfDividerY };
+    return { anchors, maxRank, isLayered: true, is3dShells: false, shellRadii: null, colMeta, shelfDividerY };
   }
 
   // Fallback when all clusters are flat/disconnected: clean airy ring / 3D Fibonacci sphere.
@@ -3680,7 +3718,7 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
 
   // 3. Structured initial placement:
   //    In 2D: (local topological X, sub-group band Y).
-  //    In 3D: (local topological X, sub-group cylindrical ring in Y + Z) so every sub-folder separates cleanly across all 3 axes!
+  //    In 3D: full 3D Fibonacci spherical distribution across (X, Y, Z) so every cluster ball is truly volumetric!
   const totalActive = Math.max(1, bandMeta.reduce((s, b) => s + b.list.length, 0));
   const ySpan = isolatedItems.length && bandMeta.length ? span * 1.15 : span * 1.38;
   const yTop = isolatedItems.length && bandMeta.length ? -span * 0.72 : -ySpan / 2;
@@ -3692,10 +3730,14 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
     const bandY2d = yCursor + share / 2;
     yCursor += share;
 
-    const ring3d = bandMeta.length <= 1 ? 0 : span * 0.56;
-    const bandAng = (bIdx / Math.max(1, bandMeta.length)) * Math.PI * 2 - Math.PI / 2;
-    const bandY = dim === "3d" ? Math.sin(bandAng) * ring3d : bandY2d;
-    const bandZ = dim === "3d" ? Math.cos(bandAng) * ring3d : 0;
+    // 3D sub-group center on Fibonacci sphere (uses X, Y, AND Z equally!).
+    const by3 = bandMeta.length <= 1 ? 0 : 1 - ((bIdx + 0.5) / bandMeta.length) * 2;
+    const br3 = Math.sqrt(Math.max(0, 1 - by3 * by3));
+    const bth = bIdx * 2.399963229728653;
+    const bRad3 = bandMeta.length <= 1 ? 0 : span * 0.52;
+    const bandX3 = Math.cos(bth) * br3 * bRad3;
+    const bandY3 = by3 * bRad3;
+    const bandZ3 = Math.sin(bth) * br3 * bRad3;
 
     // Sort members inside band by localRank (left -> right) then external X pull.
     const sorted = [...b.list].sort((a, c) => {
@@ -3710,27 +3752,32 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
       if (!byCol.has(r)) byCol.set(r, []);
       byCol.get(r).push(m);
     }
-    for (const m of sorted) {
+    for (let mi = 0; mi < sorted.length; mi++) {
+      const m = sorted[mi];
       bandIdOf.set(m.id, bIdx);
       const r = localRank.get(m.id) || 0;
       const colList = byCol.get(r);
       const colIdx = colList.indexOf(m);
       const ext = extPulls.get(m.id);
-      const normX = maxLocalRank > 0
-        ? ((r / maxLocalRank) * 2 - 1) * 0.72
-        : (ext ? ext.dx * 0.55 : (((sorted.indexOf(m) + 0.5) / sorted.length) * 2 - 1) * 0.65);
-      m.ox = normX * span;
       if (dim === "3d") {
-        const subR = colList.length <= 1 ? 0 : Math.min(span * 0.34, (avgR * 2 + pad) * Math.sqrt(colList.length) * 0.55);
-        const subAng = (colIdx / Math.max(1, colList.length)) * Math.PI * 2 + bIdx * 0.7;
-        m.oy = bandY + Math.sin(subAng) * subR;
-        m.oz = bandZ + Math.cos(subAng) * subR;
+        const my3 = sorted.length === 1 ? 0 : 1 - ((mi + 0.5) / sorted.length) * 2;
+        const mr3 = Math.sqrt(Math.max(0, 1 - my3 * my3));
+        const mth = (bIdx * 13 + mi) * 2.399963229728653;
+        const locR = sorted.length === 1 ? 0 : span * (bandMeta.length <= 1 ? 0.58 : 0.34);
+        m.ox = bandX3 + Math.cos(mth) * mr3 * locR;
+        m.oy = bandY3 + my3 * locR;
+        m.oz = bandZ3 + Math.sin(mth) * mr3 * locR;
+        m.targetColX = null;
       } else {
+        const normX = maxLocalRank > 0
+          ? ((r / maxLocalRank) * 2 - 1) * 0.72
+          : (ext ? ext.dx * 0.55 : (((mi + 0.5) / sorted.length) * 2 - 1) * 0.65);
         const subRowY = colList.length > 1 ? (((colIdx + 0.5) / colList.length) - 0.5) * Math.min(share * 0.8, (avgR * 2 + pad) * colList.length * 0.8) : 0;
-        m.oy = bandY + subRowY;
+        m.ox = normX * span;
+        m.oy = bandY2d + subRowY;
         m.oz = 0;
+        m.targetColX = maxLocalRank > 0 ? normX * span : null;
       }
-      m.targetColX = maxLocalRank > 0 ? normX * span : null;
       m.vx = 0; m.vy = 0; m.vz = 0;
     }
   });
@@ -4005,8 +4052,8 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
     exactClusterRadii.set(cid, solved.radius);
   }
 
-  // Final Sugiyama layout using exact solved bubble radii so ZERO halos ever overlap!
-  const { anchors, maxRank, isLayered, colMeta = [], shelfDividerY = null } = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, exactClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
+  // Final layout using exact solved bubble radii so ZERO halos ever overlap!
+  const { anchors, maxRank, isLayered, is3dShells = false, shellRadii = null, colMeta = [], shelfDividerY = null } = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, exactClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
   const clusterIds = [...anchors.keys()];
 
   const maxNodeDeg = Math.max(1, ...nodes.map((n) => (n.inDeg || 0) + (n.outDeg || 0)));
@@ -4148,7 +4195,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   }
 
   const sim = {
-    arch, rawNodes: nodes, rawEdges: edges, dim, isLayered, maxRank, colMeta, shelfDividerY,
+    arch, rawNodes: nodes, rawEdges: edges, dim, isLayered, is3dShells, shellRadii, maxRank, colMeta, shelfDividerY,
     nodes: simNodes, edges: simEdges, adj, innerAdj, innerEdgePairs, allDataById, childToTopParent, clusterIds, anchors,
     zoom: 1, targetZoom: 1, panX: 0, targetPanX: 0, panY: 0, targetPanY: 0,
     rotY: 0.42, targetRotY: 0.42, rotX: 0.26, targetRotX: 0.26,
@@ -4423,7 +4470,7 @@ function renderArchGraph(arch) {
     const cosY = Math.cos(sim.rotY), sinY = Math.sin(sim.rotY);
     const cosX = Math.cos(sim.rotX), sinX = Math.sin(sim.rotX);
 
-    // Subtle 3D perspective layer strata rings (YZ planes receding along X) so all 3 degrees of freedom read clearly as you orbit!
+    // Subtle 3D concentric spherical shell meridians (Core at center -> Entry on outer crust) so all 3 axes read clearly as you orbit!
     const proj3d = (wx, wy, wz) => {
       const x1 = wx * cosY - wz * sinY;
       const z1 = wx * sinY + wz * cosY;
@@ -4432,38 +4479,70 @@ function renderArchGraph(arch) {
       const persp = focal / Math.max(160, focal + z2);
       return { x: cx + x1 * persp * sim.zoom, y: cy + y2 * persp * sim.zoom, z: z2, persp };
     };
-    if (sim.isLayered && sim.dim === "3d" && sim.colMeta?.length >= 2 && sim.zoom <= 2.4) {
-      const laneFade = Math.max(0, Math.min(1, (2.4 - sim.zoom) / 0.8));
+    const roundedElbowPath = (ctx, ax, ay, bx, by, maxRad = 7) => {
+      const dx = bx - ax, dy = by - ay;
+      const adx = Math.abs(dx), ady = Math.abs(dy);
+      ctx.moveTo(ax, ay);
+      if (adx < 4 || ady < 4) {
+        ctx.lineTo(bx, by);
+        return { endAng: Math.atan2(dy, dx), midX: (ax + bx) / 2, midY: (ay + by) / 2 };
+      }
+      const sgnX = dx > 0 ? 1 : -1;
+      const sgnY = dy > 0 ? 1 : -1;
+      if (adx >= ady) {
+        const mx = ax + dx * 0.5;
+        const r = Math.min(maxRad, adx * 0.28, ady * 0.45);
+        ctx.lineTo(mx - sgnX * r, ay);
+        ctx.quadraticCurveTo(mx, ay, mx, ay + sgnY * r);
+        ctx.lineTo(mx, by - sgnY * r);
+        ctx.quadraticCurveTo(mx, by, mx + sgnX * r, by);
+        ctx.lineTo(bx, by);
+        return { endAng: sgnX > 0 ? 0 : Math.PI, midX: mx, midY: (ay + by) / 2 };
+      }
+      const my = ay + dy * 0.5;
+      const r = Math.min(maxRad, ady * 0.28, adx * 0.45);
+      ctx.lineTo(ax, my - sgnY * r);
+      ctx.quadraticCurveTo(ax, my, ax + sgnX * r, my);
+      ctx.lineTo(bx - sgnX * r, my);
+      ctx.quadraticCurveTo(bx, my, bx, my + sgnY * r);
+      ctx.lineTo(bx, by);
+      return { endAng: sgnY > 0 ? Math.PI / 2 : -Math.PI / 2, midX: (ax + bx) / 2, midY: my };
+    };
+    if (sim.is3dShells && sim.dim === "3d" && sim.shellRadii && sim.zoom <= 2.2) {
+      const laneFade = Math.max(0, Math.min(1, (2.2 - sim.zoom) / 0.8));
       const bodyF = getComputedStyle(document.body).fontFamily;
       ctx.save();
-      const segs = 28;
-      for (let i = 0; i < sim.colMeta.length; i++) {
-        const cm = sim.colMeta[i];
-        const ringR = Math.max(54, (cm.planeR || 54) + 12);
+      const segs = 36;
+      const drawRing3d = (rad, plane, alpha, dash) => {
         ctx.beginPath();
         for (let s = 0; s <= segs; s++) {
           const a = (s / segs) * Math.PI * 2;
-          const pt = proj3d(cm.x, Math.sin(a) * ringR, Math.cos(a) * ringR);
+          const pt = plane === "xz"
+            ? proj3d(Math.cos(a) * rad, 0, Math.sin(a) * rad)
+            : (plane === "xy"
+              ? proj3d(Math.cos(a) * rad, Math.sin(a) * rad, 0)
+              : proj3d(0, Math.sin(a) * rad, Math.cos(a) * rad));
           if (s === 0) ctx.moveTo(pt.x, pt.y);
           else ctx.lineTo(pt.x, pt.y);
         }
-        ctx.fillStyle = isLight ? "rgba(15,23,42,0.018)" : "rgba(255,255,255,0.018)";
-        ctx.globalAlpha = laneFade;
-        ctx.fill();
-        ctx.strokeStyle = isLight ? "rgba(15,23,42,0.11)" : "rgba(255,255,255,0.09)";
-        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = isLight ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.09)";
+        ctx.globalAlpha = alpha * laneFade;
+        ctx.setLineDash(dash);
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.setLineDash([]);
-        const topPt = proj3d(cm.x, -ringR - 14, 0);
-        if (topPt.x > 20 && topPt.x < W - 20 && topPt.y > 42 && topPt.y < H - 24) {
-          const tag = i === 0 ? "L1 · ENTRY" : (i === sim.colMeta.length - 1 ? `L${i + 1} · CORE` : `L${i + 1}`);
-          ctx.font = `600 9px ${bodyF}`;
-          ctx.textAlign = "center";
-          ctx.fillStyle = muteCol;
-          ctx.globalAlpha = 0.56 * laneFade;
-          ctx.fillText(tag, topPt.x, topPt.y);
-        }
+      };
+      // Delicate outer spherical shell equator + meridian + inner core ring.
+      drawRing3d(sim.shellRadii.outer * 0.96, "xz", 0.72, [3, 5]);
+      drawRing3d(sim.shellRadii.outer * 0.96, "xy", 0.42, [2, 6]);
+      if (sim.shellRadii.inner > 18) drawRing3d(sim.shellRadii.inner, "xz", 0.65, [2, 4]);
+      const corePt = proj3d(0, 0, 0);
+      if (corePt.x > 24 && corePt.x < W - 24 && corePt.y > 46 && corePt.y < H - 30) {
+        ctx.font = `600 8.5px ${bodyF}`;
+        ctx.textAlign = "center";
+        ctx.fillStyle = muteCol;
+        ctx.globalAlpha = 0.45 * laneFade;
+        ctx.fillText("CORE", corePt.x, corePt.y + sim.shellRadii.inner * corePt.persp * sim.zoom + 12);
       }
       ctx.restore();
     }
@@ -4585,37 +4664,39 @@ function renderArchGraph(arch) {
       clusterCentroids.set(cid, { x: mx / list.length, y: my / list.length, count: list.length });
     }
 
-    // 2D cluster halos (soft enclosing bubbles showing division of concerns; gently faded when zoomed inside a module).
+    // Cluster halos in both 2D and 3D (translucent frosted shells grouping files inside each layer/module).
     const clusterHaloLabels = [];
     const haloFade = maxOpenSr > 75 ? Math.max(0.2, 1 - (maxOpenSr - 75) / 110) : 1;
-    if (sim.dim === "2d" && arch.level !== "packages" && clusterGroups.size > 1) {
+    if (arch.level !== "packages" && clusterGroups.size > 1) {
       for (const [cid, list] of clusterGroups) {
         if (list.length < 2) continue;
         const cPos = clusterCentroids.get(cid);
         const mx = cPos.x, my = cPos.y;
-        let rad = 20;
+        let rad = 20, avgDepth = 0;
         for (const n of list) {
+          avgDepth += n.sDepth;
           const d = Math.hypot(n.sx - mx, n.sy - my) + Math.min(n.sr, 60) + 10;
           if (d > rad) rad = d;
         }
+        avgDepth /= list.length;
         if (mx + rad < -40 || mx - rad > W + 40 || my + rad < -40 || my - rad > H + 40) continue;
         const col = palette[list[0].cIdx % palette.length];
         const isIso = Boolean(sim.anchors.get(cid)?.isolated);
-        const isoFade = isIso ? 0.55 : 1;
+        const isoFade = (isIso ? 0.55 : 1) * (sim.dim === "3d" ? Math.max(0.35, avgDepth) : 1);
         ctx.save();
         ctx.beginPath();
         ctx.arc(mx, my, rad, 0, Math.PI * 2);
         ctx.fillStyle = col;
-        ctx.globalAlpha = (focusId ? 0.025 : (isLight ? 0.042 : 0.052)) * haloFade * isoFade;
+        ctx.globalAlpha = (focusId ? 0.022 : (isLight ? 0.038 : 0.048)) * haloFade * isoFade;
         ctx.fill();
-        ctx.globalAlpha = (focusId ? 0.1 : 0.2) * haloFade * isoFade;
+        ctx.globalAlpha = (focusId ? 0.09 : (sim.dim === "3d" ? 0.24 : 0.20)) * haloFade * isoFade;
         ctx.strokeStyle = col;
         ctx.setLineDash([3, 4]);
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.restore();
-        if (haloFade > 0.35) clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length, isolated: isIso });
+        if (sim.dim === "2d" && haloFade > 0.35) clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length, isolated: isIso });
       }
     }
 
@@ -4735,32 +4816,31 @@ function renderArchGraph(arch) {
       if (isWarn) ctx.setLineDash([4, 3]);
       ctx.beginPath();
 
-      if (sim.dim === "3d" && e.data.crossCluster && sim.isLayered) {
-        // True 3D perspective curved ribbons flowing across YZ layer planes!
+      if (sim.dim === "3d" && e.data.crossCluster && sim.is3dShells) {
+        // True 3D spherical curved ribbons: forward dependencies flow cleanly inward toward Core; cycles bow visibly OUTWARD!
         const rankA = sim.anchors.get(a.anchorKey)?.rank ?? 0;
         const rankB = sim.anchors.get(b.anchorKey)?.rank ?? 0;
         const wxA = a.x, wyA = a.y, wzA = a.z || 0;
         const wxB = b.x, wyB = b.y, wzB = b.z || 0;
+        const midWx = (wxA + wxB) * 0.5, midWy = (wyA + wyB) * 0.5, midWz = (wzA + wzB) * 0.5;
+        const midLen = Math.hypot(midWx, midWy, midWz) || 1;
         let p1, p2;
-        if (rankA < rankB) {
-          const lead = Math.max(36, Math.abs(wxB - wxA) * 0.44);
-          const spanCols = rankB - rankA;
-          const midY = (wyA + wyB) * 0.5, midZ = (wzA + wzB) * 0.5;
-          const radOut = Math.hypot(midY, midZ) || 1;
-          const skipPush = spanCols >= 2 ? Math.min(82, (spanCols - 1) * 28) : 0;
-          const pushY = (midY / radOut) * skipPush;
-          const pushZ = (midZ / radOut) * skipPush;
-          p1 = proj3d(wxA + lead, wyA + pushY, wzA + pushZ);
-          p2 = proj3d(wxB - lead, wyB + pushY, wzB + pushZ);
-        } else if (rankA > rankB) {
-          const lift = -Math.min(125, Math.abs(wxB - wxA) * 0.3 + 42);
-          p1 = proj3d(wxA * 0.7 + wxB * 0.3, Math.min(wyA, wyB) + lift, wzA * 0.7 + wzB * 0.3);
-          p2 = proj3d(wxA * 0.3 + wxB * 0.7, Math.min(wyA, wyB) + lift, wzA * 0.3 + wzB * 0.7);
+        if (rankA > rankB || isBad) {
+          // Outward / cycle arc bows clearly outward in 3D so tangles jump out from every orbit angle!
+          const bow = Math.min(130, Math.hypot(wxB - wxA, wyB - wyA, wzB - wzA) * 0.42 + 44);
+          const ox = (midWx / midLen) * bow, oy = (midWy / midLen) * bow, oz = (midWz / midLen) * bow;
+          p1 = proj3d(wxA * 0.68 + wxB * 0.32 + ox, wyA * 0.68 + wyB * 0.32 + oy, wzA * 0.68 + wzB * 0.32 + oz);
+          p2 = proj3d(wxA * 0.32 + wxB * 0.68 + ox, wyA * 0.32 + wyB * 0.68 + oy, wzA * 0.32 + wzB * 0.68 + oz);
         } else {
-          const outY = (wyA + wyB) * 0.5, outZ = (wzA + wzB) * 0.5;
-          const od = Math.hypot(outY, outZ) || 1;
-          p1 = proj3d(wxA, wyA + (outY / od) * 26, wzA + (outZ / od) * 26);
-          p2 = proj3d(wxB, wyB + (outY / od) * 26, wzB + (outZ / od) * 26);
+          // Clean inward geodesic curve pulled subtly toward cluster centroids & gently arched for skip-shell clarity.
+          const ancA = sim.anchors.get(a.anchorKey) || { x: wxA, y: wyA, z: wzA };
+          const ancB = sim.anchors.get(b.anchorKey) || { x: wxB, y: wyB, z: wzB };
+          const bnd = isFileMode ? 0.38 : 0.16;
+          const spanShells = Math.max(0, rankB - rankA);
+          const arch = spanShells >= 2 ? Math.min(58, (spanShells - 1) * 18) : 10;
+          const ax = (midWx / midLen) * arch, ay = (midWy / midLen) * arch, az = (midWz / midLen) * arch;
+          p1 = proj3d((wxA * 0.68 + wxB * 0.32) * (1 - bnd) + ancA.x * bnd + ax, (wyA * 0.68 + wyB * 0.32) * (1 - bnd) + ancA.y * bnd + ay, (wzA * 0.68 + wzB * 0.32) * (1 - bnd) + (ancA.z || 0) * bnd + az);
+          p2 = proj3d((wxA * 0.32 + wxB * 0.68) * (1 - bnd) + ancB.x * bnd + ax, (wyA * 0.32 + wyB * 0.68) * (1 - bnd) + ancB.y * bnd + ay, (wzA * 0.32 + wzB * 0.68) * (1 - bnd) + (ancB.z || 0) * bnd + az);
         }
         if (trimA > 0) {
           const angA = Math.atan2(p1.y - a.sy, p1.x - a.sx);
@@ -4849,6 +4929,10 @@ function renderArchGraph(arch) {
         endAng = Math.atan2(ty0 - cp2y, tx0 - cp2x);
         midX = 0.125 * sx0 + 0.375 * cp1x + 0.375 * cp2x + 0.125 * tx0;
         midY = 0.125 * sy0 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * ty0;
+      } else if (isFileMode && !e.data.crossCluster && sim.dim === "2d") {
+        // Short same-cluster file links use crisp structural rounded-elbow stems (circuit/tree aesthetic), contrasting with long cross-cluster curves!
+        const res = roundedElbowPath(ctx, sx0, sy0, tx0, ty0, Math.min(8, dist * 0.25));
+        endAng = res.endAng; midX = res.midX; midY = res.midY;
       } else {
         const curve = Math.min(isFileMode ? 14 : 24, dist * (isFileMode ? 0.09 : 0.13));
         const mx = (a.sx + b.sx) / 2 - (dy / dist) * curve;
@@ -4989,30 +5073,120 @@ function renderArchGraph(arch) {
             isFocus: isSel || isHov || isFocusAncestor,
           });
         }
-      } else {
-        // Closed solid orb (3D radial-shaded sphere or crisp 2D circle).
-        ctx.beginPath();
-        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-        if (sim.dim === "3d" && sr >= 3.2) {
-          const grad = ctx.createRadialGradient(sx - sr * 0.34, sy - sr * 0.34, sr * 0.08, sx, sy, sr);
-          grad.addColorStop(0, isLight ? "rgba(255,255,255,0.92)" : "rgba(255,255,255,0.85)");
-          grad.addColorStop(0.3, baseCol);
-          grad.addColorStop(1, isLight ? "rgba(15,23,42,0.42)" : "rgba(0,0,0,0.65)");
-          ctx.fillStyle = grad;
-        } else {
-          ctx.fillStyle = baseCol;
-        }
+      } else if (n.data.isFile) {
+        // Structural rounded-square leaf tile for files (both in Files view and inside zoomed-in glass pods, in 2D and 3D!).
+        const lw = Math.max(4.4, sr * 1.66);
+        const lh = Math.max(3.8, sr * 1.44);
+        const rx = Math.max(1.5, Math.min(6, sr * 0.34));
+        const x0 = sx - lw / 2, y0 = sy - lh / 2;
+
+        // Clean frosted leaf surface + crisp colored border (readable at every size and depth!).
+        roundRectPath(ctx, x0, y0, lw, lh, rx);
+        ctx.fillStyle = surfaceCol;
+        ctx.globalAlpha = nodeAlpha * (isLight ? 0.94 : 0.88);
         ctx.fill();
 
-        if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents?.length || isSel || isHov) {
+        roundRectPath(ctx, x0, y0, lw, lh, rx);
+        ctx.fillStyle = baseCol;
+        ctx.globalAlpha = nodeAlpha * (sr < 5 ? 0.65 : (isSel || isHov ? 0.38 : (isLight ? 0.22 : 0.26)));
+        ctx.fill();
+
+        // Subtle architectural left accent spine inside larger file leaves.
+        if (sr >= 6.5) {
+          ctx.save();
+          roundRectPath(ctx, x0, y0, lw, lh, rx);
+          ctx.clip();
+          ctx.fillStyle = baseCol;
+          ctx.globalAlpha = nodeAlpha * 0.85;
+          ctx.fillRect(x0, y0, Math.max(2, sr * 0.24), lh);
+          ctx.restore();
+        }
+
+        roundRectPath(ctx, x0, y0, lw, lh, rx);
+        ctx.strokeStyle = isSel || isHov ? inkCol : baseCol;
+        ctx.lineWidth = isSel || isHov ? 1.8 : Math.max(0.95, Math.min(1.5, sr * 0.13));
+        ctx.globalAlpha = nodeAlpha * (isSel || isHov ? 1 : 0.86);
+        ctx.stroke();
+
+        // Status outline hugging the rounded-square leaf cleanly.
+        if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents?.length) {
+          const padS = isSel || isHov ? 2.4 : 1.7;
+          roundRectPath(ctx, x0 - padS, y0 - padS, lw + padS * 2, lh + padS * 2, rx + 1.5);
+          ctx.strokeStyle = n.data.inCycle ? badCol
+            : n.data.overlap ? warnCol
+            : n.data.agents?.length ? doneCol
+            : workCol;
+          ctx.lineWidth = 1.25;
+          ctx.globalAlpha = nodeAlpha * 0.9;
+          ctx.stroke();
+        }
+      } else {
+        // Container pod (Package or Module): sleek modern frosted-glass ceramic disc with Fresnel rim (zero 1998 glossy billiard-ball shading!).
+        if (sim.dim === "3d") {
+          // Soft ambient aura glow behind 3D container pod.
+          if (sr >= 4.5) {
+            const halo = ctx.createRadialGradient(sx, sy, sr * 0.4, sx, sy, sr * 1.9);
+            halo.addColorStop(0, baseCol);
+            halo.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.beginPath();
+            ctx.arc(sx, sy, sr * 1.9, 0, Math.PI * 2);
+            ctx.fillStyle = halo;
+            ctx.globalAlpha = nodeAlpha * (isLight ? 0.10 : 0.18);
+            ctx.fill();
+          }
+          // Matte frosted glass core.
           ctx.beginPath();
-          ctx.arc(sx, sy, sr + (isSel || isHov ? 2.2 : 1.5), 0, Math.PI * 2);
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.fillStyle = surfaceCol;
+          ctx.globalAlpha = nodeAlpha * (isLight ? 0.92 : 0.86);
+          ctx.fill();
+
+          ctx.fillStyle = baseCol;
+          ctx.globalAlpha = nodeAlpha * (isLight ? 0.22 : 0.28);
+          ctx.fill();
+
+          // Subtle inner container ring cue (signals nested modules/files inside!).
+          if (sr >= 7.5 && hasKids) {
+            ctx.beginPath();
+            ctx.arc(sx, sy, sr * 0.46, 0, Math.PI * 2);
+            ctx.strokeStyle = baseCol;
+            ctx.lineWidth = 0.9;
+            ctx.globalAlpha = nodeAlpha * 0.42;
+            ctx.stroke();
+          }
+          // Delicate VisionOS top-edge specular hairline.
+          if (sr >= 7) {
+            ctx.beginPath();
+            ctx.arc(sx, sy, sr - 1.1, -Math.PI * 0.78, -Math.PI * 0.22);
+            ctx.strokeStyle = isLight ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.30)";
+            ctx.lineWidth = 1;
+            ctx.globalAlpha = nodeAlpha;
+            ctx.stroke();
+          }
+          // Crisp Fresnel colored rim.
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.strokeStyle = (isSel || isHov) ? inkCol : baseCol;
+          ctx.lineWidth = (isSel || isHov) ? 2.1 : Math.max(1.25, Math.min(2.0, sr * 0.13));
+          ctx.globalAlpha = nodeAlpha * 0.96;
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+          ctx.fillStyle = baseCol;
+          ctx.fill();
+        }
+
+        if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents?.length || (sim.dim === "2d" && (isSel || isHov))) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr + (isSel || isHov ? 2.2 : 1.7), 0, Math.PI * 2);
           ctx.strokeStyle = isSel || isHov ? inkCol
             : n.data.inCycle ? badCol
             : n.data.overlap ? warnCol
             : n.data.agents?.length ? doneCol
             : workCol;
           ctx.lineWidth = isSel || isHov ? 1.8 : 1.25;
+          ctx.globalAlpha = nodeAlpha;
           ctx.stroke();
         }
       }
@@ -5045,7 +5219,7 @@ function renderArchGraph(arch) {
           proj.push(c);
         }
 
-        // Draw internal sibling-to-sibling dependency curves inside the open bubble.
+        // Draw internal sibling-to-sibling structural rounded-elbow stems inside the open bubble!
         const links = kids.innerLinks || [];
         if (openT > 0.16 && links.length) {
           ctx.save();
@@ -5056,20 +5230,26 @@ function renderArchGraph(arch) {
             const isHitL = isOutL || isInL;
             const ldx = lb.sx - la.sx, ldy = lb.sy - la.sy;
             const ld = Math.hypot(ldx, ldy) || 1;
-            const lCurve = Math.min(18, ld * 0.14);
-            const lmx = (la.sx + lb.sx) / 2 - (ldy / ld) * lCurve;
-            const lmy = (la.sy + lb.sy) / 2 + (ldx / ld) * lCurve;
             const colL = isOutL ? workCol : (isInL ? nextCol : baseCol);
             ctx.strokeStyle = colL;
-            ctx.lineWidth = isHitL ? 1.55 : Math.min(1.6, 0.7 + Math.log2(l.w) * 0.4);
-            ctx.globalAlpha = openT * (isHitL ? 0.92 : (focusId ? 0.08 : (isLight ? 0.32 : 0.36))) * depthFade;
+            ctx.lineWidth = isHitL ? 1.55 : Math.min(1.5, 0.75 + Math.log2(l.w) * 0.35);
+            ctx.globalAlpha = openT * (isHitL ? 0.92 : (focusId ? 0.08 : (isLight ? 0.34 : 0.40))) * depthFade;
             ctx.beginPath();
-            ctx.moveTo(la.sx, la.sy);
-            ctx.quadraticCurveTo(lmx, lmy, lb.sx, lb.sy);
+            let ang;
+            if (sim.dim === "2d" && la.data.isFile && lb.data.isFile) {
+              const res = roundedElbowPath(ctx, la.sx, la.sy, lb.sx, lb.sy, Math.min(8, ld * 0.26));
+              ang = res.endAng;
+            } else {
+              const lCurve = Math.min(18, ld * 0.14);
+              const lmx = (la.sx + lb.sx) / 2 - (ldy / ld) * lCurve;
+              const lmy = (la.sy + lb.sy) / 2 + (ldx / ld) * lCurve;
+              ctx.moveTo(la.sx, la.sy);
+              ctx.quadraticCurveTo(lmx, lmy, lb.sx, lb.sy);
+              ang = Math.atan2(lb.sy - lmy, lb.sx - lmx);
+            }
             ctx.stroke();
 
             if ((isHitL || sr >= 75) && ld > la.sr + lb.sr + 6) {
-              const ang = Math.atan2(lb.sy - lmy, lb.sx - lmx);
               const tipX = lb.sx - Math.cos(ang) * (lb.sr + 1.5);
               const tipY = lb.sy - Math.sin(ang) * (lb.sr + 1.5);
               const arr = isHitL ? 4.8 : 3.4;
