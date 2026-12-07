@@ -2089,7 +2089,7 @@ const ui = {
   said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
-  archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", arch3dMode: "rotate", archEdges: "all", archSpin: false,
+  archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", arch3dMode: "rotate", archEdges: "all", archSpin: false, archUnlinked: false,
   archScope: "", archPick: null, archClusterFilter: "", archDirs: new Set(), archLoading: false, archNoteTarget: null,
 };
 try { ui.skin = localStorage.getItem(SKIN_KEY) || "auto"; } catch {}
@@ -3443,26 +3443,31 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
             sum += (yOrder.get(nb.id) || 0) * nb.w * distPen;
             wSum += nb.w * distPen;
           }
-          bary.set(cid, wSum > 0 ? sum / wSum : (yOrder.get(cid) || 0));
+          const base = wSum > 0 ? sum / wSum : (yOrder.get(cid) || 0);
+          // Push tiny side-leaf clusters away from dead center so main high-weight highways stay unobstructed.
+          const sideNudge = col.length >= 3 && (connWeight.get(cid) || 0) <= 2 ? (base >= 0 ? 1.35 : -1.35) : 0;
+          bary.set(cid, base + sideNudge);
         }
         col.sort((a, b) => (bary.get(a) - bary.get(b)) || a.localeCompare(b));
         updateOrder();
       }
     }
 
-    // Place columns left-to-right using each cluster's exact inner-layout radius so halos never overlap.
-    const colWidths = cols.map((col) => Math.max(36, ...col.map((c) => (clusterRadii.get(c) || 24) * 2)));
-    const gapX = 64;
+    // Place columns left-to-right with generous breathing space so every cluster and river of links reads cleanly!
+    const colWidths = cols.map((col) => Math.max(40, ...col.map((c) => (clusterRadii.get(c) || 24) * 2)));
+    const gapX = 104;
     const totalW = colWidths.reduce((s, w) => s + w, 0) + Math.max(0, cols.length - 1) * gapX;
     let curX = -totalW / 2;
-    let maxY = 40;
+    let maxY = 44;
+    const colMeta = [];
 
     cols.forEach((col, r) => {
       const colW = colWidths[r];
       const cx = curX + colW / 2;
+      colMeta.push({ rank: r, x: cx, width: colW });
       curX += colW + gapX;
 
-      const gapY = 38;
+      const gapY = 56;
       const heights = col.map((c) => (clusterRadii.get(c) || 24) * 2);
       const totalH = heights.reduce((s, h) => s + h, 0) + Math.max(0, col.length - 1) * gapY;
       let curY = -totalH / 2;
@@ -3479,11 +3484,13 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
     });
 
     // Place 0-link isolated clusters quietly in a neat horizontal dock along the bottom, completely out of the dependency flow!
+    let shelfDividerY = null;
     if (isolated.length) {
-      const gapIso = 28;
+      const gapIso = 34;
       const isoW = isolated.reduce((s, c) => s + (clusterRadii.get(c) || 18) * 2, 0) + Math.max(0, isolated.length - 1) * gapIso;
       const maxIsoR = Math.max(18, ...isolated.map((c) => clusterRadii.get(c) || 18));
-      const shelfY = maxY + maxIsoR + 48;
+      shelfDividerY = maxY + 32;
+      const shelfY = shelfDividerY + maxIsoR + 30;
       let ix = -isoW / 2;
       isolated.forEach((cid, i) => {
         const rad = clusterRadii.get(cid) || 18;
@@ -3494,7 +3501,7 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
         anchors.set(cid, { x: cx, y: shelfY, z: dim === "3d" ? -60 : 0, idx, rank: -1, isolated: true, radius: rad });
       });
     }
-    return { anchors, maxRank, isLayered: true };
+    return { anchors, maxRank, isLayered: true, colMeta, shelfDividerY };
   }
 
   // Fallback when all clusters are flat/disconnected: clean airy ring / 3D Fibonacci sphere.
@@ -3926,7 +3933,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   }
 
   // Final Sugiyama layout using exact solved bubble radii so ZERO halos ever overlap!
-  const { anchors, maxRank, isLayered } = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, exactClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
+  const { anchors, maxRank, isLayered, colMeta = [], shelfDividerY = null } = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, exactClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
   const clusterIds = [...anchors.keys()];
 
   const maxNodeDeg = Math.max(1, ...nodes.map((n) => (n.inDeg || 0) + (n.outDeg || 0)));
@@ -4068,7 +4075,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   }
 
   const sim = {
-    arch, rawNodes: nodes, rawEdges: edges, dim, isLayered, maxRank,
+    arch, rawNodes: nodes, rawEdges: edges, dim, isLayered, maxRank, colMeta, shelfDividerY,
     nodes: simNodes, edges: simEdges, adj, innerAdj, innerEdgePairs, allDataById, childToTopParent, clusterIds, anchors,
     zoom: 1, targetZoom: 1, panX: 0, targetPanX: 0, panY: 0, targetPanY: 0,
     rotY: 0.42, targetRotY: 0.42, rotX: 0.26, targetRotX: 0.26,
@@ -4133,8 +4140,8 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
       return true;
     },
     fit(W, H, instant = false) {
-      const safeTop = 58;
-      const safeBottom = 34;
+      const safeTop = isLayered ? 72 : 58;
+      const safeBottom = 36;
       const safeX = 34;
       const availW = Math.max(120, W - safeX * 2);
       const availH = Math.max(120, H - safeTop - safeBottom);
@@ -4179,13 +4186,22 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
 function renderArchGraph(arch) {
   const q = ui.query;
   const cf = ui.archClusterFilter;
-  const nodes = arch.nodes.filter((n) => {
+  const matchedNodes = arch.nodes.filter((n) => {
     if (cf && n.cluster !== cf) return false;
     if (q && !`${n.id} ${n.label} ${n.cluster} ${n.lang} ${n.desc}`.toLowerCase().includes(q)) return false;
     return true;
   });
+  const matchedSet = new Set(matchedNodes.map((n) => n.id));
+  const matchedEdges = arch.edges.filter((e) => matchedSet.has(e.from) && matchedSet.has(e.to));
+  const linkedIds = new Set();
+  for (const e of matchedEdges) { linkedIds.add(e.from); linkedIds.add(e.to); }
+  const unlinkedCount = matchedNodes.reduce((s, n) => s + (linkedIds.has(n.id) ? 0 : 1), 0);
+  const hidingUnlinked = !ui.archUnlinked && !q && linkedIds.size > 0 && unlinkedCount > 0;
+  const nodes = hidingUnlinked
+    ? matchedNodes.filter((n) => linkedIds.has(n.id) || n.id === ui.archPick)
+    : matchedNodes;
   const kept = new Set(nodes.map((n) => n.id));
-  const edges = arch.edges.filter((e) => kept.has(e.from) && kept.has(e.to));
+  const edges = matchedEdges.filter((e) => kept.has(e.from) && kept.has(e.to));
 
   if (!nodes.length) {
     stopArchSim();
@@ -4197,7 +4213,7 @@ function renderArchGraph(arch) {
     : [...new Set(arch.nodes.map((n) => n.cluster || "(root)"))]);
   const clusterColorMap = new Map(allClusters.map((cid, i) => [cid, i]));
 
-  const simSig = `${activeSlug}|${arch.level}|${arch.scope}|${ui.archDim}|${q}|${cf}|${nodes.length}`;
+  const simSig = `${activeSlug}|${arch.level}|${arch.scope}|${ui.archDim}|${ui.archUnlinked}|${q}|${cf}|${nodes.length}`;
   if (!archSim || archSim.sig !== simSig) {
     stopArchSim();
     archSim = createArchSimulation(arch, nodes, edges, ui.archDim, clusterColorMap);
@@ -4235,7 +4251,13 @@ function renderArchGraph(arch) {
     b.onclick = () => { ui.archSpin = !ui.archSpin; sim.wake(); render(); };
     return b;
   })() : null;
-  stage.append(el("div", "arch-hud tl", el("div", "arch-seg", dimBtn("2d", "2D"), dimBtn("3d", "3D")), mode3dSeg, spinBtn));
+  const unlinkedBtn = (unlinkedCount > 0 && linkedIds.size > 0 && !q) ? (() => {
+    const b = el("button", `arch-zoom-btn${ui.archUnlinked ? " on" : ""}`, ui.archUnlinked ? `Hide unlinked (${unlinkedCount})` : `+ Unlinked (${unlinkedCount})`);
+    b.title = "Toggle unlinked files and folders (tests, scripts, docs with zero imports)";
+    b.onclick = () => { ui.archUnlinked = !ui.archUnlinked; render(); };
+    return b;
+  })() : null;
+  stage.append(el("div", "arch-hud tl", el("div", "arch-seg", dimBtn("2d", "2D"), dimBtn("3d", "3D")), mode3dSeg, spinBtn, unlinkedBtn));
   if (ui.archDim === "3d") canvas.classList.toggle("pan-mode", effective3dMode() === "drag");
 
   // Top-right HUD: edge density filter + zoom controls.
@@ -4258,8 +4280,9 @@ function renderArchGraph(arch) {
       edgeBtn("loops", "Loops")),
     zoomIn, zoomOut, zoomFit));
 
+  const cleanFlowTag = sim.isLayered && !(arch.cycles?.length) && !(arch.violations?.length) ? "✓ clean flow → · " : "";
   stage.append(el("div", "arch-hud bl",
-    `${ui.archDim === "3d" ? "⌘ tap/hold: rotate ↔ drag · scroll or dbl-click ball to zoom inside" : "Scroll or dbl-click ball to zoom inside · dbl-click empty to fit"} · size = LOC`));
+    `${cleanFlowTag}${ui.archDim === "3d" ? "⌘ tap/hold: rotate ↔ drag · scroll or dbl-click ball to zoom inside" : "Scroll or dbl-click ball to zoom inside · dbl-click empty to fit"} · size = LOC`));
   const tip = el("div", "arch-hud br");
   tip.hidden = true;
   sim.tipEl = tip;
@@ -4311,6 +4334,66 @@ function renderArchGraph(arch) {
     const focal = 520;
     const cosY = Math.cos(sim.rotY), sinY = Math.sin(sim.rotY);
     const cosX = Math.cos(sim.rotX), sinX = Math.sin(sim.rotX);
+
+    // Subtle vertical Sugiyama layer lanes & clean Entry -> Core column markers in 2D layered mode!
+    if (sim.isLayered && sim.dim === "2d" && sim.colMeta?.length >= 2 && sim.zoom <= 2.4) {
+      const laneFade = Math.max(0, Math.min(1, (2.4 - sim.zoom) / 0.8));
+      const bodyF = getComputedStyle(document.body).fontFamily;
+      ctx.save();
+      for (let i = 0; i < sim.colMeta.length; i++) {
+        const cm = sim.colMeta[i];
+        const sx = cx + cm.x * sim.zoom;
+        const halfW = (cm.width * 0.5 + 48) * sim.zoom;
+        if (i % 2 === 1) {
+          ctx.fillStyle = isLight ? "rgba(15,23,42,0.022)" : "rgba(255,255,255,0.018)";
+          ctx.globalAlpha = laneFade;
+          ctx.fillRect(sx - halfW, 38, halfW * 2, H - 64);
+        }
+        if (i > 0) {
+          const prev = sim.colMeta[i - 1];
+          const divX = cx + ((prev.x + cm.x) * 0.5) * sim.zoom;
+          if (divX > 8 && divX < W - 8) {
+            ctx.strokeStyle = isLight ? "rgba(15,23,42,0.06)" : "rgba(255,255,255,0.05)";
+            ctx.globalAlpha = laneFade;
+            ctx.setLineDash([3, 5]);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(divX, 42);
+            ctx.lineTo(divX, H - 28);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        }
+        if (sx > 24 && sx < W - 24) {
+          const tag = i === 0 ? "L1 · ENTRY" : (i === sim.colMeta.length - 1 ? `L${i + 1} · CORE` : `L${i + 1}`);
+          ctx.font = `600 9px ${bodyF}`;
+          ctx.textAlign = "center";
+          ctx.fillStyle = muteCol;
+          ctx.globalAlpha = 0.52 * laneFade;
+          ctx.fillText(tag, sx, 49);
+        }
+      }
+      if (sim.shelfDividerY != null) {
+        const syLine = cy + sim.shelfDividerY * sim.zoom;
+        if (syLine > 60 && syLine < H - 34) {
+          ctx.strokeStyle = isLight ? "rgba(15,23,42,0.10)" : "rgba(255,255,255,0.09)";
+          ctx.globalAlpha = laneFade;
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(16, syLine);
+          ctx.lineTo(W - 16, syLine);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = `500 9px ${bodyF}`;
+          ctx.textAlign = "left";
+          ctx.fillStyle = muteCol;
+          ctx.globalAlpha = 0.55 * laneFade;
+          ctx.fillText("UNLINKED (TESTS / SCRIPTS / DOCS)", 18, syLine + 12);
+        }
+      }
+      ctx.restore();
+    }
 
     // Project all top-level nodes into 2D screen space. Container orbs scale linearly so they unpack smoothly on zoom!
     let maxOpenSr = 0;
