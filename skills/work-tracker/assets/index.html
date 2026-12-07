@@ -3215,15 +3215,30 @@ function stopArchSim() {
   if (archSim) archSim.raf = 0;
 }
 
-function buildArchInspector(arch, nodes, edges) {
-  const kept = new Set(nodes.map((n) => n.id));
-  const selected = ui.archPick && kept.has(ui.archPick)
-    ? nodes.find((n) => n.id === ui.archPick)
-    : null;
+function buildArchInspector(arch, nodes, edges, sim = null) {
+  const findNode = (id) => {
+    if (!id) return null;
+    if (sim?.allDataById?.has(id)) return sim.allDataById.get(id);
+    const walk = (list) => {
+      for (const n of list || []) {
+        if (n.id === id) return n;
+        if (n.children?.length) {
+          const hit = walk(n.children);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    return walk(nodes);
+  };
+  const selected = findNode(ui.archPick);
   if (!selected) return null;
 
-  const incoming = edges.filter((e) => e.to === selected.id);
-  const outgoing = edges.filter((e) => e.from === selected.id);
+  const isTopLevel = nodes.some((n) => n.id === selected.id);
+  const innerList = (arch.innerEdges || []).map(([from, to, count]) => ({ from, to, count: count || 1 }));
+  const sourceEdges = isTopLevel ? edges : innerList;
+  const incoming = sourceEdges.filter((e) => e.to === selected.id);
+  const outgoing = sourceEdges.filter((e) => e.from === selected.id);
   const pills = [
     selected.cluster && selected.cluster !== selected.id ? el("span", "pill", selected.cluster) : null,
     selected.lang ? el("span", "pill", selected.lang) : null,
@@ -3231,31 +3246,40 @@ function buildArchInspector(arch, nodes, edges) {
     !selected.isFile ? el("span", "pill", `${selected.files} files`) : null,
     selected.inCycle ? el("span", "pill s-dropped", "in cycle") : null,
     selected.overlap ? el("span", "pill s-waiting", `overlap: ${selected.worktrees.join(", ")}`) : null,
-    selected.agents.length ? el("span", "pill s-done", `live: ${selected.agents.join(", ")}`) : null,
+    selected.agents?.length ? el("span", "pill s-done", `live: ${selected.agents.join(", ")}`) : null,
   ].filter(Boolean);
 
   const actions = [];
   if (!selected.isFile) {
-    const isPkg = arch.level === "packages";
-    const zoomBtn = el("button", "act-btn primary", isPkg ? `Drill into modules (${selected.files} files)` : `Open ${selected.files} files`);
-    zoomBtn.onclick = () => {
+    const flyBtn = el("button", "act-btn primary", `Zoom inside (${selected.files} files)`);
+    flyBtn.onclick = () => {
+      if (archSim?.flyToNode && archSim.flyToNode(selected.id)) return;
       ui.archScope = selected.id;
-      ui.archLevel = isPkg ? "subsystems" : "files";
+      ui.archLevel = arch.level === "packages" ? "subsystems" : "files";
       ui.archClusterFilter = "";
       ui.archPick = null;
       fetchArch();
     };
-    actions.push(zoomBtn);
+    actions.push(flyBtn);
+    const scopeBtn = el("button", "act-btn", "Isolate folder");
+    scopeBtn.onclick = () => {
+      ui.archScope = selected.id;
+      ui.archLevel = arch.level === "packages" ? "subsystems" : "files";
+      ui.archClusterFilter = "";
+      ui.archPick = null;
+      fetchArch();
+    };
+    actions.push(scopeBtn);
   } else if (selected.cluster && !ui.archScope) {
     const focusBtn = el("button", "act-btn primary", `Focus ${selected.cluster}`);
-    focusBtn.onclick = () => { ui.archScope = selected.cluster; ui.archPick = selected.id; fetchArch(); };
+    focusBtn.onclick = () => { ui.archScope = selected.cluster; ui.archLevel = "files"; ui.archPick = selected.id; fetchArch(); };
     actions.push(focusBtn);
   }
   const discussBtn = el("button", "act-btn", "Discuss with agent");
   discussBtn.onclick = () => sendAction({
     type: "arch", mode: "discuss", target: selected.id,
     text: `Review ${selected.isFile ? "file" : "module"} ${selected.id} (${selected.loc} LOC, ${selected.inDeg} incoming, ${selected.outDeg} outgoing${selected.inCycle ? ", in circular loop" : ""})`,
-  }, `queued discussion on ${selected.label}`);
+  }, `discussion on ${selected.label}`);
   const fixBtn = el("button", "act-btn", "Ask agent to clean up");
   fixBtn.onclick = () => { ui.archNoteTarget = ui.archNoteTarget === selected.id ? null : selected.id; updateArchInspectorOnly(); };
   const wishBtn = el("button", "act-btn", "+ Wishlist");
@@ -3273,7 +3297,7 @@ function buildArchInspector(arch, nodes, edges) {
     const fire = () => {
       const text = inp.value.trim() || `Clean up dependencies in ${selected.id}`;
       ui.archNoteTarget = null;
-      sendAction({ type: "arch", mode: "fix", target: selected.id, text }, `queued refactor for ${selected.label}`);
+      sendAction({ type: "arch", mode: "fix", target: selected.id, text }, `refactor for ${selected.label}`);
     };
     sendB.onclick = fire;
     inp.onkeydown = (ev) => {
@@ -3309,7 +3333,7 @@ function buildArchInspector(arch, nodes, edges) {
       el("span", "title", selected.id),
       el("span", "node-right", ...pills)),
     selected.desc ? el("div", "node-note", selected.desc) : null,
-    selected.dirtyCount ? el("div", "node-note", `Modified in ${selected.worktrees.join(", ")}: ${selected.dirtyFiles.join(", ")}`) : null,
+    selected.dirtyCount ? el("div", "node-note", `Modified in ${(selected.worktrees || []).join(", ")}: ${(selected.dirtyFiles || []).join(", ")}`) : null,
     linkGroup("Uses:", outgoing, "to"),
     linkGroup("Used by:", incoming, "from"),
     el("div", "act-bar", ...actions),
@@ -3319,15 +3343,222 @@ function buildArchInspector(arch, nodes, edges) {
 function updateArchInspectorOnly() {
   const host = document.getElementById("arch-inspect-host");
   if (!host || !archSim) return;
-  const card = buildArchInspector(archSim.arch, archSim.rawNodes, archSim.rawEdges);
+  const card = buildArchInspector(archSim.arch, archSim.rawNodes, archSim.rawEdges, archSim);
   host.replaceChildren(...[card].filter(Boolean));
+}
+
+// 2-opt circular ordering minimizes edge crossings & chord lengths between heavily coupled clusters/packages.
+function orderClustersMinCrossings(clusterIds, edgeWeights) {
+  const n = clusterIds.length;
+  if (n <= 3 || !edgeWeights.length) return clusterIds;
+  const order = [...clusterIds];
+  const score = (arr) => {
+    const pos = new Map(arr.map((id, i) => [id, i]));
+    let total = 0;
+    const chords = [];
+    for (const [a, b, w] of edgeWeights) {
+      const ia = pos.get(a), ib = pos.get(b);
+      if (ia == null || ib == null || ia === ib) continue;
+      const diff = Math.abs(ia - ib);
+      const step = Math.min(diff, n - diff);
+      total += w * step * step;
+      chords.push(ia < ib ? [ia, ib, w] : [ib, ia, w]);
+    }
+    for (let i = 0; i < chords.length; i++) {
+      const [a1, b1, w1] = chords[i];
+      for (let j = i + 1; j < chords.length; j++) {
+        const [a2, b2, w2] = chords[j];
+        if ((a1 < a2 && a2 < b1 && b1 < b2) || (a2 < a1 && a1 < b2 && b2 < b1)) {
+          total += Math.min(w1, w2) * 6;
+        }
+      }
+    }
+    return total;
+  };
+  let best = score(order);
+  for (let pass = 0; pass < 10; pass++) {
+    let improved = false;
+    for (let i = 0; i < n - 1; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const cand = [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
+        const s = score(cand);
+        if (s + 0.001 < best) {
+          best = s;
+          order.splice(0, n, ...cand);
+          improved = true;
+        }
+      }
+    }
+    if (!improved) break;
+  }
+  return order;
+}
+
+// Force-directed + boundary-portal circle packing inside a unit disk (and 3D unit sphere) for children of a module/package ball.
+function packChildrenInUnitDisk(children, innerEdgePairs, externalPulls, parentColorIdx, dim) {
+  if (!children?.length) return [];
+  const k = children.length;
+  const maxDeg = Math.max(1, ...children.map((c) => (c.inDeg || 0) + (c.outDeg || 0)));
+  const rawR = children.map((c) => Math.sqrt(Math.max(18, c.loc || 20)));
+  const areaSum = rawR.reduce((s, r) => s + r * r, 0) || 1;
+  // Target ~40% area fill inside radius 0.84 so internal links and labels stay airy and readable.
+  const targetArea = k === 1 ? 0.22 : Math.min(0.42, 0.24 + Math.log2(k + 1) * 0.044);
+  const scale = Math.sqrt(targetArea / areaSum);
+
+  const items = children.map((c, i) => {
+    const deg = (c.inDeg || 0) + (c.outDeg || 0);
+    const or = Math.max(k <= 6 ? 0.14 : 0.065, Math.min(k === 1 ? 0.48 : 0.34, rawR[i] * scale));
+    const ext = externalPulls.get(c.id);
+    const theta = i * 2.399963229728653;
+    let ox = 0, oy = 0, oz = 0;
+    if (k > 1) {
+      if (ext) {
+        ox = ext.dx * 0.42 + Math.cos(theta) * 0.12;
+        oy = ext.dy * 0.42 + Math.sin(theta) * 0.12;
+      } else {
+        const ringR = deg === 0 ? 0.56 + (i % 3) * 0.07 : Math.min(0.58, Math.sqrt(i / k) * 0.56);
+        ox = Math.cos(theta) * ringR;
+        oy = Math.sin(theta) * ringR;
+      }
+      if (dim === "3d") {
+        const y3 = 1 - (i / Math.max(1, k - 1)) * 2;
+        const rad3 = Math.sqrt(Math.max(0, 1 - y3 * y3)) * 0.52;
+        oz = Math.sin(theta) * rad3;
+      }
+    }
+    return {
+      data: c,
+      id: c.id,
+      cIdx: parentColorIdx,
+      isNested: true,
+      deg,
+      weightNorm: deg / maxDeg,
+      or,
+      ox, oy, oz,
+      vx: 0, vy: 0, vz: 0,
+      sx: 0, sy: 0, sr: 0, rz: 0, sDepth: 1,
+      ext,
+      packedChildren: [],
+    };
+  });
+
+  const innerLinks = [];
+  if (k > 1) {
+    const byId = new Map(items.map((it) => [it.id, it]));
+    const links = innerLinks;
+    for (const [f, t, w] of innerEdgePairs) {
+      const a = byId.get(f), b = byId.get(t);
+      if (a && b && a !== b) links.push({ a, b, w: Math.min(3, 1 + Math.log2(w || 1)) });
+    }
+    for (let step = 0; step < 36; step++) {
+      const cooling = 1 - step / 40;
+      // Weight-based radial gravity (high-degree hubs near center, zero-link leaves quietly on outer rim, boundary-portal pull toward neighbor modules).
+      for (const it of items) {
+        if (it.ext) {
+          it.vx += (it.ext.dx * 0.62 - it.ox) * 0.08 * cooling;
+          it.vy += (it.ext.dy * 0.62 - it.oy) * 0.08 * cooling;
+        } else if (it.deg === 0) {
+          const d = Math.hypot(it.ox, it.oy) || 0.01;
+          const want = 0.64;
+          it.vx += ((it.ox / d) * want - it.ox) * 0.06 * cooling;
+          it.vy += ((it.oy / d) * want - it.oy) * 0.06 * cooling;
+        } else {
+          const pull = (0.04 + it.weightNorm * 0.08) * cooling;
+          it.vx -= it.ox * pull;
+          it.vy -= it.oy * pull;
+        }
+        if (dim === "3d") it.vz -= it.oz * 0.05 * cooling;
+      }
+      // Internal dependency springs pull tightly coupled files together so internal lines stay short and untangled.
+      for (const l of links) {
+        const dx = l.b.ox - l.a.ox;
+        const dy = l.b.oy - l.a.oy;
+        const dz = dim === "3d" ? l.b.oz - l.a.oz : 0;
+        const d = Math.hypot(dx, dy, dz) || 0.01;
+        const rest = (l.a.or + l.b.or) * 1.42 + 0.04;
+        const f = ((d - rest) / d) * 0.12 * l.w * cooling;
+        l.a.vx += dx * f; l.a.vy += dy * f; l.a.vz += dz * f;
+        l.b.vx -= dx * f; l.b.vy -= dy * f; l.b.vz -= dz * f;
+      }
+      // Strict non-overlapping circle collision inside the bubble.
+      for (let i = 0; i < k; i++) {
+        const a = items[i];
+        for (let j = i + 1; j < k; j++) {
+          const b = items[j];
+          let dx = b.ox - a.ox, dy = b.oy - a.oy, dz = dim === "3d" ? b.oz - a.oz : 0;
+          let d = Math.hypot(dx, dy, dz);
+          if (d < 0.001) { dx = 0.02; dy = 0.015; d = 0.025; }
+          const minD = a.or + b.or + (dim === "3d" ? 0.075 : 0.052);
+          if (d < minD) {
+            const push = ((minD - d) / d) * 0.45;
+            a.vx -= dx * push; a.vy -= dy * push; a.vz -= dz * push;
+            b.vx += dx * push; b.vy += dy * push; b.vz += dz * push;
+          }
+        }
+      }
+      for (const it of items) {
+        it.vx *= 0.72; it.vy *= 0.72; it.vz *= 0.72;
+        it.ox += it.vx; it.oy += it.vy; if (dim === "3d") it.oz += it.vz;
+        const lim = Math.max(0.05, 0.84 - it.or);
+        const rNow = Math.hypot(it.ox, it.oy, dim === "3d" ? it.oz : 0);
+        if (rNow > lim) {
+          const s = lim / rNow;
+          it.ox *= s; it.oy *= s; if (dim === "3d") it.oz *= s;
+        }
+      }
+    }
+    // Re-center and fit snugly inside radius 0.85 of parent orb.
+    let mx = 0, my = 0, mz = 0;
+    for (const it of items) { mx += it.ox; my += it.oy; mz += it.oz; }
+    mx /= k; my /= k; mz /= k;
+    let maxExtent = 0.01;
+    for (const it of items) {
+      it.ox -= mx; it.oy -= my; if (dim === "3d") it.oz -= mz;
+      const ex = Math.hypot(it.ox, it.oy, dim === "3d" ? it.oz : 0) + it.or;
+      if (ex > maxExtent) maxExtent = ex;
+    }
+    if (maxExtent > 0.85) {
+      const shrink = 0.85 / maxExtent;
+      for (const it of items) {
+        it.ox *= shrink; it.oy *= shrink; it.oz *= shrink; it.or *= shrink;
+      }
+    } else if (dim === "3d" && k >= 3 && maxExtent < 0.72) {
+      // Gently expand 3D inner clusters so spheres airily fill the translucent glass sphere instead of bunching at center.
+      const expand = Math.min(1.65, 0.74 / maxExtent);
+      for (const it of items) {
+        it.ox *= expand; it.oy *= expand; it.oz *= expand;
+      }
+    }
+  }
+
+  // Recursively pack grandchildren (Packages -> Modules -> Files)!
+  for (const it of items) {
+    if (it.data.children?.length) {
+      it.packedChildren = packChildrenInUnitDisk(it.data.children, innerEdgePairs, new Map(), parentColorIdx, dim);
+    }
+  }
+  items.innerLinks = innerLinks;
+  return items;
 }
 
 function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   const isFileMode = arch.level === "files";
   const isPkgMode = arch.level === "packages";
   const anchorOf = (n) => (isPkgMode ? n.id : (n.cluster || "(root)"));
-  const clusterIds = [...new Set(nodes.map(anchorOf))];
+  const rawClusterIds = [...new Set(nodes.map(anchorOf))];
+
+  // Build cluster-to-cluster coupling weights and run 2-opt circular ordering to minimize line crossings!
+  const nodeToAnchor = new Map(nodes.map((n) => [n.id, anchorOf(n)]));
+  const pairWeights = new Map();
+  for (const e of edges) {
+    const ca = nodeToAnchor.get(e.from), cb = nodeToAnchor.get(e.to);
+    if (!ca || !cb || ca === cb) continue;
+    const key = ca < cb ? `${ca}\0${cb}` : `${cb}\0${ca}`;
+    pairWeights.set(key, (pairWeights.get(key) || 0) + (e.count || 1));
+  }
+  const weightTriples = [...pairWeights.entries()].map(([k, w]) => [...k.split("\0"), w]);
+  const clusterIds = orderClustersMinCrossings(rawClusterIds, weightTriples);
+
   const clusterSizes = new Map();
   for (const n of nodes) {
     const c = anchorOf(n);
@@ -3337,17 +3568,15 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   const anchors = new Map();
   const cCount = Math.max(1, clusterIds.length);
   const scaleFactor = Math.sqrt(Math.max(0.85, nodes.length / 55));
-  const spread2d = cCount === 1 ? 0 : Math.min(310, (isPkgMode ? 128 : 96 + cCount * 16) * scaleFactor);
-  const spread3d = cCount === 1 ? 0 : Math.min(250, (isPkgMode ? 132 : 92 + cCount * 12) * scaleFactor);
+  const spread2d = cCount === 1 ? 0 : Math.min(440, (isPkgMode ? 138 : (isFileMode ? 136 : 108) + cCount * (isFileMode ? 22 : 16)) * scaleFactor);
+  const spread3d = cCount === 1 ? 0 : Math.min(280, (isPkgMode ? 136 : 102 + cCount * 13) * scaleFactor);
 
   clusterIds.forEach((cid, i) => {
     const colorKey = isPkgMode ? (nodes.find((n) => n.id === cid)?.cluster || cid) : cid;
     const colorIdx = clusterColorMap?.has(colorKey) ? clusterColorMap.get(colorKey) : i;
     const sz = clusterSizes.get(cid) || 1;
-    // Keep tiny 1-2 file folders tucked closer so they don't blow out the bounding box.
-    const radialWeight = (cCount <= 2 || isPkgMode) ? 1 : Math.max(0.68, Math.min(1.12, 0.72 + Math.sqrt(sz / avgClusterSize) * 0.3));
+    const radialWeight = (cCount <= 2 || isPkgMode) ? 1 : Math.max(0.7, Math.min(1.16, 0.74 + Math.sqrt(sz / avgClusterSize) * 0.3));
     if (dim === "3d") {
-      // Fibonacci sphere distribution for balanced 3D clusters.
       const y = cCount === 1 ? 0 : 1 - (i / Math.max(1, cCount - 1)) * 2;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = i * 2.399963229728653;
@@ -3356,21 +3585,49 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
     } else {
       const angle = (i / cCount) * Math.PI * 2 - Math.PI / 2;
       const rad = spread2d * radialWeight;
-      anchors.set(cid, { x: Math.cos(angle) * rad, y: Math.sin(angle) * rad * 0.72, z: 0, idx: colorIdx });
+      anchors.set(cid, { x: Math.cos(angle) * rad, y: Math.sin(angle) * rad * 0.74, z: 0, idx: colorIdx });
     }
   });
 
+  // Compute boundary-portal direction for nodes with cross-cluster edges (pulls them to the rim facing their neighbor cluster!).
+  const portalTarget = new Map();
+  for (const e of edges) {
+    const ca = nodeToAnchor.get(e.from), cb = nodeToAnchor.get(e.to);
+    if (!ca || !cb || ca === cb) continue;
+    const aa = anchors.get(ca), ab = anchors.get(cb);
+    if (!aa || !ab) continue;
+    const w = Math.min(4, 1 + Math.log2(e.count || 1));
+    const addPortal = (nid, dx, dy) => {
+      const d = Math.hypot(dx, dy) || 1;
+      const p = portalTarget.get(nid) || { dx: 0, dy: 0, w: 0 };
+      p.dx += (dx / d) * w; p.dy += (dy / d) * w; p.w += w;
+      portalTarget.set(nid, p);
+    };
+    addPortal(e.from, ab.x - aa.x, ab.y - aa.y);
+    addPortal(e.to, aa.x - ab.x, aa.y - ab.y);
+  }
+
+  const maxNodeDeg = Math.max(1, ...nodes.map((n) => (n.inDeg || 0) + (n.outDeg || 0)));
   const simNodes = nodes.map((n) => {
     const aKey = anchorOf(n);
     const anc = anchors.get(aKey) || { x: 0, y: 0, z: 0, idx: 0 };
     const h1 = hashUnit(n.id) * Math.PI * 2;
     const h2 = hashUnit(`${n.id}:b`);
-    const jitter = isFileMode ? 24 + h2 * 44 : (isPkgMode ? 8 + h2 * 10 : 18 + h2 * 30);
+    const deg = (n.inDeg || 0) + (n.outDeg || 0);
+    const p = portalTarget.get(n.id);
+    const baseJitter = isFileMode ? (deg === 0 ? 48 + h2 * 24 : 14 + h2 * 28) : (isPkgMode ? 8 + h2 * 10 : 16 + h2 * 26);
+    let initX = anc.x + Math.cos(h1) * baseJitter;
+    let initY = anc.y + Math.sin(h1) * baseJitter;
+    if (p && p.w > 0 && !isPkgMode) {
+      const pd = Math.hypot(p.dx, p.dy) || 1;
+      initX = anc.x + (p.dx / pd) * (isFileMode ? 32 : 22) + Math.cos(h1) * 10;
+      initY = anc.y + (p.dy / pd) * (isFileMode ? 32 : 22) + Math.sin(h1) * 10;
+    }
     const r = isFileMode
-      ? Math.max(3.4, Math.min(15, 2.7 + Math.sqrt(n.loc || 1) * 0.34))
+      ? Math.max(3.4, Math.min(14, 2.7 + Math.sqrt(n.loc || 1) * 0.32))
       : (isPkgMode
-        ? Math.max(9, Math.min(24, 7.5 + Math.sqrt(n.loc || 1) * 0.13))
-        : Math.max(6, Math.min(20, 5 + Math.sqrt(n.loc || 1) * 0.18)));
+        ? Math.max(10, Math.min(26, 8 + Math.sqrt(n.loc || 1) * 0.14))
+        : Math.max(7, Math.min(22, 5.5 + Math.sqrt(n.loc || 1) * 0.19)));
     return {
       data: n,
       id: n.id,
@@ -3378,12 +3635,15 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
       anchorKey: aKey,
       cIdx: anc.idx,
       r,
-      deg: (n.inDeg || 0) + (n.outDeg || 0),
-      x: anc.x + Math.cos(h1) * jitter,
-      y: anc.y + Math.sin(h1) * jitter,
-      z: dim === "3d" ? anc.z + (h2 - 0.5) * jitter * 1.4 : 0,
+      deg,
+      weightNorm: deg / maxNodeDeg,
+      portal: p && p.w > 0 ? { dx: p.dx / (Math.hypot(p.dx, p.dy) || 1), dy: p.dy / (Math.hypot(p.dx, p.dy) || 1) } : null,
+      x: initX,
+      y: initY,
+      z: dim === "3d" ? anc.z + (h2 - 0.5) * baseJitter * 1.3 : 0,
       vx: 0, vy: 0, vz: 0,
       sx: 0, sy: 0, sr: r, sDepth: 1,
+      packedChildren: [],
     };
   });
 
@@ -3401,20 +3661,44 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   let alpha = 1.0;
   const tick = (steps = 1) => {
     const N = simNodes.length;
-    const repulse = isFileMode ? 540 : 1250;
-    const clusterPull = 0.088;
+    const repulse = isFileMode ? 480 : 1250;
+    const clusterPull = isFileMode ? 0.105 : 0.088;
     const centerPull = 0.004;
 
     for (let s = 0; s < steps; s++) {
-      // Strong cluster gravity keeps functional clusters distinct even with dense cross-links.
+      // Cluster gravity + weight-based hub centering + boundary-portal bias for non-crossing links.
       for (let i = 0; i < N; i++) {
         const n = simNodes[i];
         if (n.pinned) continue;
         const anc = anchors.get(n.anchorKey);
         if (anc) {
-          n.vx += (anc.x - n.x) * clusterPull * alpha;
-          n.vy += (anc.y - n.y) * clusterPull * alpha;
+          let tx = anc.x, ty = anc.y;
+          if (!isPkgMode && n.portal) {
+            const shift = isFileMode ? 28 : 18;
+            tx += n.portal.dx * shift;
+            ty += n.portal.dy * shift;
+          }
+          const pull = clusterPull * (n.deg > 0 ? 1 + n.weightNorm * 0.45 : 0.72);
+          n.vx += (tx - n.x) * pull * alpha;
+          n.vy += (ty - n.y) * pull * alpha;
           if (dim === "3d") n.vz += (anc.z - n.z) * clusterPull * alpha;
+          // Tuck 0-link isolated files gently on the quiet outer rim away from center highways.
+          if (isFileMode && n.deg === 0 && !n.portal) {
+            const ad = Math.hypot(anc.x, anc.y);
+            if (ad > 10) {
+              const rimX = anc.x + (anc.x / ad) * 38;
+              const rimY = anc.y + (anc.y / ad) * 38;
+              n.vx += (rimX - n.x) * 0.045 * alpha;
+              n.vy += (rimY - n.y) * 0.045 * alpha;
+            } else {
+              const ox = n.x - anc.x, oy = n.y - anc.y;
+              const d = Math.hypot(ox, oy) || 1;
+              if (d < 44) {
+                n.vx += (ox / d) * (44 - d) * 0.045 * alpha;
+                n.vy += (oy / d) * (44 - d) * 0.045 * alpha;
+              }
+            }
+          }
         }
         n.vx -= n.x * centerPull * alpha;
         n.vy -= n.y * centerPull * alpha;
@@ -3432,10 +3716,10 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
           let d2 = dx * dx + dy * dy + dz * dz;
           if (d2 < 0.01) { dx = 0.5; dy = 0.3; dz = dim === "3d" ? 0.2 : 0; d2 = 0.38; }
           const same = a.cluster === b.cluster;
-          const minDist = a.r + b.r + (same ? 8 : 34);
+          const minDist = a.r + b.r + (same ? (isFileMode ? 7 : 10) : 38);
           const dist = Math.sqrt(d2);
-          let f = ((same ? repulse : repulse * 1.45) / (d2 + 90)) * alpha;
-          if (dist < minDist) f += ((minDist - dist) / dist) * (same ? 0.45 : 0.55);
+          let f = ((same ? repulse : repulse * 1.55) / (d2 + 95)) * alpha;
+          if (dist < minDist) f += ((minDist - dist) / dist) * (same ? 0.48 : 0.58);
           const fx = (dx / dist) * f;
           const fy = (dy / dist) * f;
           const fz = dim === "3d" ? (dz / dist) * f : 0;
@@ -3444,7 +3728,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
         }
       }
 
-      // Degree-normalized spring attraction along dependency links prevents mega-hub hairball collapse.
+      // Degree-normalized spring attraction along dependency links.
       for (let i = 0; i < simEdges.length; i++) {
         const e = simEdges[i];
         const a = e.a, b = e.b;
@@ -3452,9 +3736,9 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
         const dy = b.y - a.y;
         const dz = dim === "3d" ? b.z - a.z : 0;
         const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-        const rest = e.data.crossCluster ? (isFileMode ? 150 : 165) : (isFileMode ? 32 : 58);
+        const rest = e.data.crossCluster ? (isFileMode ? 145 : 160) : (isFileMode ? 24 : 52);
         const degNorm = 1 / Math.sqrt(Math.max(2, Math.min(a.deg, b.deg) + 1));
-        const k = e.data.crossCluster ? 0.0055 : 0.042;
+        const k = e.data.crossCluster ? 0.005 : (isFileMode ? 0.068 : 0.048);
         const pull = ((dist - rest) / dist) * k * e.w * degNorm * alpha;
         if (!a.pinned) { a.vx += dx * pull; a.vy += dy * pull; a.vz += dz * pull; }
         if (!b.pinned) { b.vx -= dx * pull; b.vy -= dy * pull; b.vz -= dz * pull; }
@@ -3476,19 +3760,118 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   };
 
   // Pre-settle thoroughly so frame 1 opens calm and steady with zero frantic wobble.
-  tick(120);
-  alpha = 0.04;
+  tick(130);
+  alpha = 0.03;
+
+  // Pack nested children (Modules / Files) inside each parent ball using settled neighbor directions for boundary-portal layout!
+  const innerEdgePairs = arch.innerEdges || [];
+  const allDataById = new Map(nodes.map((n) => [n.id, n]));
+  const childToTopParent = new Map();
+  const registerDesc = (list, topNode) => {
+    for (const c of list || []) {
+      allDataById.set(c.id, c);
+      childToTopParent.set(c.id, topNode);
+      if (c.children?.length) registerDesc(c.children, topNode);
+    }
+  };
+  for (const n of simNodes) if (n.data.children?.length) registerDesc(n.data.children, n);
+
+  const innerAdj = new Map();
+  const addInnerAdj = (a, b) => {
+    if (!innerAdj.has(a)) innerAdj.set(a, new Set());
+    innerAdj.get(a).add(b);
+  };
+  for (const [f, t] of innerEdgePairs) { addInnerAdj(f, t); addInnerAdj(t, f); }
+
+  for (const n of simNodes) {
+    if (!n.data.children?.length) continue;
+    const extPulls = new Map();
+    const directSet = new Set(n.data.children.map((c) => c.id));
+    for (const [f, t, w] of innerEdgePairs) {
+      const fIn = directSet.has(f), tIn = directSet.has(t);
+      if (fIn === tIn) continue;
+      const insideId = fIn ? f : t;
+      const otherTop = childToTopParent.get(fIn ? t : f);
+      if (!otherTop || otherTop === n) continue;
+      const dx = otherTop.x - n.x, dy = otherTop.y - n.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const cur = extPulls.get(insideId) || { dx: 0, dy: 0 };
+      cur.dx += (dx / d) * Math.min(3, w || 1);
+      cur.dy += (dy / d) * Math.min(3, w || 1);
+      extPulls.set(insideId, cur);
+    }
+    for (const [cid, v] of extPulls) {
+      const d = Math.hypot(v.dx, v.dy) || 1;
+      v.dx /= d; v.dy /= d;
+    }
+    n.packedChildren = packChildrenInUnitDisk(n.data.children, innerEdgePairs, extPulls, n.cIdx, dim);
+  }
 
   const sim = {
     arch, rawNodes: nodes, rawEdges: edges, dim,
-    nodes: simNodes, edges: simEdges, adj, clusterIds, anchors,
+    nodes: simNodes, edges: simEdges, adj, innerAdj, innerEdgePairs, allDataById, childToTopParent, clusterIds, anchors,
     zoom: 1, targetZoom: 1, panX: 0, targetPanX: 0, panY: 0, targetPanY: 0,
     rotY: 0.42, targetRotY: 0.42, rotX: 0.26, targetRotX: 0.26,
     hoverId: null, selectedId: ui.archPick, dragNode: null,
     raf: 0, canvas: null, tipEl: null,
     get alpha() { return alpha; },
-    reheat(v = 0.24) { alpha = Math.max(alpha, v); },
+    reheat(v = 0.22) { alpha = Math.max(alpha, v); },
     tick,
+    flyToNode(id) {
+      const W = sim.canvas?.clientWidth || 540;
+      const H = sim.canvas?.clientHeight || 410;
+      let target = simNodes.find((n) => n.id === id);
+      let worldX = 0, worldY = 0, worldZ = 0, worldR = 14;
+      if (target) {
+        worldX = target.x; worldY = target.y; worldZ = target.z || 0; worldR = target.r;
+      } else {
+        // Check depth-1 and depth-2 nested children (Packages -> Modules -> Files).
+        outer: for (const p of simNodes) {
+          for (const ch of p.packedChildren || []) {
+            if (ch.id === id) {
+              target = ch;
+              worldX = p.x + ch.ox * p.r;
+              worldY = p.y + ch.oy * p.r;
+              worldZ = (p.z || 0) + (ch.oz || 0) * p.r;
+              worldR = ch.or * p.r;
+              break outer;
+            }
+            for (const gc of ch.packedChildren || []) {
+              if (gc.id === id) {
+                target = gc;
+                const cr = ch.or * p.r;
+                worldX = p.x + ch.ox * p.r + gc.ox * cr;
+                worldY = p.y + ch.oy * p.r + gc.oy * cr;
+                worldZ = (p.z || 0) + (ch.oz || 0) * p.r + (gc.oz || 0) * cr;
+                worldR = gc.or * cr;
+                break outer;
+              }
+            }
+          }
+        }
+      }
+      if (!target) return false;
+      const wantSr = Math.min(W, H) * (target.data?.isFile ? 0.14 : 0.34);
+      const nextZ = Math.max(1.5, Math.min(28, wantSr / Math.max(2.5, worldR)));
+      sim.targetZoom = nextZ;
+      if (dim === "3d") {
+        const focal = 520;
+        const cosY = Math.cos(sim.targetRotY), sinY = Math.sin(sim.targetRotY);
+        const cosX = Math.cos(sim.targetRotX), sinX = Math.sin(sim.targetRotX);
+        const x1 = worldX * cosY - worldZ * sinY;
+        const z1 = worldX * sinY + worldZ * cosY;
+        const y2 = worldY * cosX - z1 * sinX;
+        const z2 = worldY * sinX + z1 * cosX;
+        const persp = focal / Math.max(120, focal + z2);
+        sim.targetPanX = -x1 * persp * nextZ;
+        sim.targetPanY = 10 - y2 * persp * nextZ;
+      } else {
+        sim.targetPanX = -worldX * nextZ;
+        sim.targetPanY = 10 - worldY * nextZ;
+      }
+      sim.wake();
+      return true;
+    },
     fit(W, H, instant = false) {
       const safeTop = 58;
       const safeBottom = 34;
@@ -3562,7 +3945,7 @@ function renderArchGraph(arch) {
   }
   const sim = archSim;
   sim.arch = arch;
-  sim.selectedId = ui.archPick && kept.has(ui.archPick) ? ui.archPick : null;
+  sim.selectedId = ui.archPick && sim.allDataById.has(ui.archPick) ? ui.archPick : null;
 
   const stage = el("div", "arch-stage");
   const canvas = el("canvas");
@@ -3593,8 +3976,8 @@ function renderArchGraph(arch) {
   const zoomIn = el("button", "arch-zoom-btn", "+");
   const zoomOut = el("button", "arch-zoom-btn", "−");
   const zoomFit = el("button", "arch-zoom-btn", "Fit");
-  zoomIn.onclick = () => { sim.targetZoom = Math.min(2.8, sim.targetZoom * 1.16); sim.wake(); };
-  zoomOut.onclick = () => { sim.targetZoom = Math.max(0.4, sim.targetZoom / 1.16); sim.wake(); };
+  zoomIn.onclick = () => { sim.targetZoom = Math.min(28, sim.targetZoom * 1.24); sim.wake(); };
+  zoomOut.onclick = () => { sim.targetZoom = Math.max(0.38, sim.targetZoom / 1.24); sim.wake(); };
   zoomFit.onclick = () => { sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410, false); sim.wake(); };
   stage.append(el("div", "arch-hud tr",
     el("div", "arch-seg",
@@ -3605,12 +3988,13 @@ function renderArchGraph(arch) {
     zoomIn, zoomOut, zoomFit));
 
   stage.append(el("div", "arch-hud bl",
-    `${ui.archDim === "3d" ? "Drag to orbit · gentle scroll zoom" : "Drag pan · dbl-click to drill in"} · size = LOC`));
+    `${ui.archDim === "3d" ? "Drag orbit · scroll or dbl-click ball to zoom inside" : "Scroll or dbl-click ball to zoom inside · dbl-click empty to fit"} · size = LOC`));
   const tip = el("div", "arch-hud br");
   tip.hidden = true;
   sim.tipEl = tip;
   stage.append(tip);
 
+  let lastFitLabel = "Fit";
   const draw = () => {
     const W = canvas.clientWidth || 540;
     const H = canvas.clientHeight || 410;
@@ -3620,6 +4004,9 @@ function renderArchGraph(arch) {
       canvas.height = Math.round(H * dpr);
       if (!sim.fittedOnce) { sim.fit(W, H, true); sim.fittedOnce = true; }
     }
+    const nextFitLabel = sim.zoom > 1.35 ? `${sim.zoom.toFixed(1)}× · Fit` : "Fit";
+    if (nextFitLabel !== lastFitLabel) { zoomFit.textContent = nextFitLabel; lastFitLabel = nextFitLabel; }
+
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -3634,6 +4021,7 @@ function renderArchGraph(arch) {
     const warnCol = style.getPropertyValue("--waiting").trim() || "#fe9a00";
     const doneCol = style.getPropertyValue("--done").trim() || "#30a46c";
     const palette = clusterPalette();
+    const isFileMode = arch.level === "files";
 
     ctx.fillStyle = bgCol;
     ctx.fillRect(0, 0, W, H);
@@ -3641,9 +4029,9 @@ function renderArchGraph(arch) {
     // Subtle spatial dot grid in background.
     ctx.fillStyle = isLight ? "rgba(0,0,0,0.045)" : "rgba(255,255,255,0.04)";
     const step = 26;
-    for (let gx = (W / 2 + sim.panX) % step; gx < W; gx += step) {
-      for (let gy = (H / 2 + sim.panY) % step; gy < H; gy += step) {
-        ctx.fillRect(gx, gy, 1, 1);
+    for (let gx0 = ((W / 2 + sim.panX) % step + step) % step; gx0 < W; gx0 += step) {
+      for (let gy0 = ((H / 2 + sim.panY) % step + step) % step; gy0 < H; gy0 += step) {
+        ctx.fillRect(gx0, gy0, 1, 1);
       }
     }
 
@@ -3653,67 +4041,92 @@ function renderArchGraph(arch) {
     const cosY = Math.cos(sim.rotY), sinY = Math.sin(sim.rotY);
     const cosX = Math.cos(sim.rotX), sinX = Math.sin(sim.rotX);
 
-    // Project all nodes into 2D screen space.
+    // Project all top-level nodes into 2D screen space. Container orbs scale linearly so they unpack smoothly on zoom!
+    let maxOpenSr = 0;
     for (const n of sim.nodes) {
+      const isContainer = Boolean(n.packedChildren?.length);
       if (sim.dim === "3d") {
         const x1 = n.x * cosY - n.z * sinY;
         const z1 = n.x * sinY + n.z * cosY;
         const y2 = n.y * cosX - z1 * sinX;
         const z2 = n.y * sinX + z1 * cosX;
         const persp = focal / Math.max(120, focal + z2);
-        n.sx = cx + x1 * persp * sim.zoom;
-        n.sy = cy + y2 * persp * sim.zoom;
-        n.sr = Math.max(2.4, Math.min(34, n.r * persp * sim.zoom));
+        const sc = persp * sim.zoom;
+        n.sx = cx + x1 * sc;
+        n.sy = cy + y2 * sc;
+        n.sr = isContainer
+          ? Math.max(3, Math.min(1400, n.r * sc))
+          : Math.max(2.4, Math.min(42, n.r * (sc > 1 ? Math.pow(sc, 0.72) : sc)));
         n.rz = z2;
         n.sDepth = Math.max(0.28, Math.min(1.15, persp));
       } else {
         n.sx = cx + n.x * sim.zoom;
         n.sy = cy + n.y * sim.zoom;
-        n.sr = Math.max(2.6, Math.min(34, n.r * Math.min(1.65, Math.pow(sim.zoom, 0.65))));
+        n.sr = isContainer
+          ? Math.max(3, Math.min(2400, n.r * sim.zoom))
+          : Math.max(2.6, Math.min(44, n.r * (sim.zoom > 1 ? Math.pow(sim.zoom, 0.72) : sim.zoom)));
         n.rz = 0;
         n.sDepth = 1;
       }
+      n.openT = isContainer ? Math.max(0, Math.min(1, (n.sr - 28) / 28)) : 0;
+      if (n.openT > 0.25 && n.sr > maxOpenSr) maxOpenSr = n.sr;
     }
 
     const focusId = sim.hoverId || sim.selectedId;
+    const focusData = focusId ? sim.allDataById.get(focusId) : null;
+    const focusTopParent = focusId ? sim.childToTopParent.get(focusId) : null;
+    const focusIsNested = Boolean(focusTopParent);
     const focusNeighbors = focusId ? sim.adj.get(focusId) : null;
+    const focusInnerNeighbors = focusId ? sim.innerAdj.get(focusId) : null;
     const nodeById = new Map(sim.nodes.map((n) => [n.id, n]));
     const bodyFont = getComputedStyle(document.body).fontFamily;
     const surfaceCol = style.getPropertyValue("--surface").trim() || (isLight ? "#ffffff" : "#141416");
 
-    // 2D cluster halos (soft enclosing bubbles showing division of concerns; skipped in Packages where every orb is its own package).
+    // Group nodes by cluster and compute screen centroids for both cluster halos and Hierarchical Edge Bundling.
     const clusterGroups = new Map();
+    const clusterCentroids = new Map();
+    let gx = 0, gy = 0;
     for (const n of sim.nodes) {
+      gx += n.sx; gy += n.sy;
       if (!clusterGroups.has(n.cluster)) clusterGroups.set(n.cluster, []);
       clusterGroups.get(n.cluster).push(n);
     }
+    if (sim.nodes.length) { gx /= sim.nodes.length; gy /= sim.nodes.length; }
+    for (const [cid, list] of clusterGroups) {
+      let mx = 0, my = 0;
+      for (const n of list) { mx += n.sx; my += n.sy; }
+      clusterCentroids.set(cid, { x: mx / list.length, y: my / list.length, count: list.length });
+    }
+
+    // 2D cluster halos (soft enclosing bubbles showing division of concerns; gently faded when zoomed inside a module).
     const clusterHaloLabels = [];
+    const haloFade = maxOpenSr > 75 ? Math.max(0.2, 1 - (maxOpenSr - 75) / 110) : 1;
     if (sim.dim === "2d" && arch.level !== "packages" && clusterGroups.size > 1) {
       for (const [cid, list] of clusterGroups) {
         if (list.length < 2) continue;
-        let mx = 0, my = 0;
-        for (const n of list) { mx += n.sx; my += n.sy; }
-        mx /= list.length; my /= list.length;
+        const cPos = clusterCentroids.get(cid);
+        const mx = cPos.x, my = cPos.y;
         let rad = 20;
         for (const n of list) {
-          const d = Math.hypot(n.sx - mx, n.sy - my) + n.sr + 10;
+          const d = Math.hypot(n.sx - mx, n.sy - my) + Math.min(n.sr, 60) + 10;
           if (d > rad) rad = d;
         }
+        if (mx + rad < -40 || mx - rad > W + 40 || my + rad < -40 || my - rad > H + 40) continue;
         const col = palette[list[0].cIdx % palette.length];
         ctx.save();
         ctx.beginPath();
         ctx.arc(mx, my, rad, 0, Math.PI * 2);
         ctx.fillStyle = col;
-        ctx.globalAlpha = focusId ? 0.03 : (isLight ? 0.045 : 0.055);
+        ctx.globalAlpha = (focusId ? 0.025 : (isLight ? 0.042 : 0.052)) * haloFade;
         ctx.fill();
-        ctx.globalAlpha = focusId ? 0.11 : 0.2;
+        ctx.globalAlpha = (focusId ? 0.1 : 0.2) * haloFade;
         ctx.strokeStyle = col;
         ctx.setLineDash([3, 4]);
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.restore();
-        clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length });
+        if (haloFade > 0.35) clusterHaloLabels.push({ cid, mx, ly: my - rad - 5, col, count: list.length });
       }
     }
 
@@ -3727,13 +4140,12 @@ function renderArchGraph(arch) {
       activeZones.push({ zone, zNodes, theme, col });
 
       ctx.save();
-      // Soft organic metaball bridges connecting nodes modified by the same agent.
       if (zNodes.length > 1) {
         ctx.strokeStyle = col;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-        ctx.lineWidth = Math.max(22, Math.min(36, 26 * sim.zoom));
-        ctx.globalAlpha = focusId ? 0.05 : (isLight ? 0.11 : 0.13);
+        ctx.lineWidth = Math.max(18, Math.min(34, 24 * Math.min(1.5, sim.zoom)));
+        ctx.globalAlpha = focusId ? 0.04 : (isLight ? 0.09 : 0.11);
         ctx.beginPath();
         for (let i = 0; i < zNodes.length - 1; i++) {
           ctx.moveTo(zNodes[i].sx, zNodes[i].sy);
@@ -3741,19 +4153,19 @@ function renderArchGraph(arch) {
         }
         ctx.stroke();
       }
-      // Soft glowing aura pillow around each modified orb.
       for (const zn of zNodes) {
-        const auraR = zn.sr + Math.max(13, 15 * Math.min(1.2, sim.zoom));
-        const g = ctx.createRadialGradient(zn.sx, zn.sy, zn.sr * 0.4, zn.sx, zn.sy, auraR);
+        if (zn.sr > 160) continue;
+        const auraR = zn.sr + Math.max(12, 15 * Math.min(1.2, sim.zoom));
+        const g = ctx.createRadialGradient(zn.sx, zn.sy, zn.sr * 0.45, zn.sx, zn.sy, auraR);
         g.addColorStop(0, col);
         g.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.globalAlpha = (focusId ? 0.12 : (isLight ? 0.22 : 0.28)) * zn.sDepth;
+        const openScale = zn.openT ? (1 - zn.openT * 0.55) : 1;
+        ctx.globalAlpha = (focusId ? 0.1 : (isLight ? 0.2 : 0.26)) * zn.sDepth * openScale;
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(zn.sx, zn.sy, auraR, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Enclosing soft bubble contour around the agent's working neighborhood.
       let zx = 0, zy = 0;
       for (const zn of zNodes) { zx += zn.sx; zy += zn.sy; }
       zx /= zNodes.length; zy /= zNodes.length;
@@ -3762,14 +4174,14 @@ function renderArchGraph(arch) {
         const d = Math.hypot(zn.sx - zx, zn.sy - zy) + zn.sr + 14;
         if (d > zRad) zRad = d;
       }
-      if (zRad <= Math.min(W, H) * 0.44) {
+      if (zRad <= Math.min(W, H) * 0.46) {
         ctx.beginPath();
         ctx.arc(zx, zy, zRad, 0, Math.PI * 2);
         ctx.fillStyle = col;
-        ctx.globalAlpha = focusId ? 0.025 : (isLight ? 0.055 : 0.075);
+        ctx.globalAlpha = focusId ? 0.02 : (isLight ? 0.05 : 0.07);
         ctx.fill();
         ctx.strokeStyle = col;
-        ctx.globalAlpha = focusId ? 0.22 : 0.62;
+        ctx.globalAlpha = focusId ? 0.2 : 0.58;
         ctx.lineWidth = 1.4;
         ctx.setLineDash(zone.live ? [] : [5, 4]);
         ctx.stroke();
@@ -3778,8 +4190,9 @@ function renderArchGraph(arch) {
       ctx.restore();
     }
 
-    // Draw dependency links (weighted by usage count, filtered by edge mode).
+    // Draw top-level dependency links with Hierarchical Edge Bundling for clean non-crossing cross-cluster highways.
     const edgeMode = ui.archEdges;
+    const useBundle = sim.dim === "2d" && clusterCentroids.size > 2;
     for (const e of sim.edges) {
       const a = e.a, b = e.b;
       const isOut = focusId && a.id === focusId;
@@ -3795,136 +4208,388 @@ function renderArchGraph(arch) {
       }
 
       const depthAlpha = sim.dim === "3d" ? Math.min(a.sDepth, b.sDepth) : 1;
+      const openFade = (!isHit && !isBad && !isWarn) ? (1 - Math.max(a.openT || 0, b.openT || 0) * 0.58) : 1;
       const baseLinkCol = e.data.crossCluster
         ? palette[a.cIdx % palette.length]
         : (isLight ? "rgba(39,39,42,0.34)" : "rgba(195,200,220,0.34)");
       let stroke = baseLinkCol;
-      let lineW = Math.min(3.2, 0.75 + Math.log2((e.data.count || 1) + 0.5) * 0.65);
+      let lineW = isFileMode
+        ? Math.min(2.2, 0.65 + Math.log2((e.data.count || 1) + 0.5) * 0.45)
+        : Math.min(3.2, 0.75 + Math.log2((e.data.count || 1) + 0.5) * 0.65);
       let alphaEdge = focusId
-        ? 0.05
-        : Math.min(0.55, (e.data.crossCluster ? 0.34 : 0.26) + Math.log2(e.data.count || 1) * 0.12);
+        ? 0.045
+        : (isFileMode
+          ? Math.min(0.32, (e.data.crossCluster ? 0.22 : 0.18) + Math.log2(e.data.count || 1) * 0.07)
+          : Math.min(0.52, (e.data.crossCluster ? 0.32 : 0.24) + Math.log2(e.data.count || 1) * 0.11));
 
-      if (isBad) { stroke = badCol; lineW = Math.max(1.5, lineW); alphaEdge = focusId && !isHit ? 0.22 : 0.88; }
-      else if (isWarn) { stroke = warnCol; lineW = Math.max(1.5, lineW); alphaEdge = focusId && !isHit ? 0.24 : 0.85; }
-      else if (isOut) { stroke = workCol; lineW = Math.max(1.7, lineW + 0.5); alphaEdge = 0.92; }
-      else if (isIn) { stroke = nextCol; lineW = Math.max(1.7, lineW + 0.5); alphaEdge = 0.92; }
+      if (isBad) { stroke = badCol; lineW = Math.max(1.5, lineW); alphaEdge = focusId && !isHit ? 0.18 : 0.86; }
+      else if (isWarn) { stroke = warnCol; lineW = Math.max(1.5, lineW); alphaEdge = focusId && !isHit ? 0.2 : 0.84; }
+      else if (isOut) { stroke = workCol; lineW = Math.max(1.7, lineW + 0.5); alphaEdge = 0.94; }
+      else if (isIn) { stroke = nextCol; lineW = Math.max(1.7, lineW + 0.5); alphaEdge = 0.94; }
 
       const dx = b.sx - a.sx;
       const dy = b.sy - a.sy;
       const dist = Math.hypot(dx, dy) || 1;
-      const curve = Math.min(28, dist * 0.14);
-      const mx = (a.sx + b.sx) / 2 - (dy / dist) * curve;
-      const my = (a.sy + b.sy) / 2 + (dx / dist) * curve;
+      // Clip start & end cleanly to the rim of open glass bubbles so parent edges never stab across inner files!
+      const trimA = a.openT > 0.08 ? a.sr * a.openT : 0;
+      const trimB = b.openT > 0.08 ? b.sr * b.openT : 0;
+      if (dist <= trimA + trimB + 4) continue;
+
+      let sx0 = a.sx, sy0 = a.sy, tx0 = b.sx, ty0 = b.sy;
+      let endAng = Math.atan2(dy, dx);
+      let midX = (a.sx + b.sx) / 2, midY = (a.sy + b.sy) / 2;
 
       ctx.save();
-      ctx.globalAlpha = alphaEdge * depthAlpha;
+      ctx.globalAlpha = Math.max(0.02, alphaEdge * depthAlpha * openFade);
       ctx.strokeStyle = stroke;
       ctx.lineWidth = lineW;
       if (isWarn) ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.quadraticCurveTo(mx, my, b.sx, b.sy);
+
+      if (useBundle && e.data.crossCluster) {
+        const ca = clusterCentroids.get(a.cluster) || { x: a.sx, y: a.sy };
+        const cb = clusterCentroids.get(b.cluster) || { x: b.sx, y: b.sy };
+        const beta = isFileMode ? 0.62 : 0.34;
+        const s1x = a.sx * 0.67 + b.sx * 0.33, s1y = a.sy * 0.67 + b.sy * 0.33;
+        const s2x = a.sx * 0.33 + b.sx * 0.67, s2y = a.sy * 0.33 + b.sy * 0.67;
+        const h1x = ca.x * 0.62 + gx * 0.38, h1y = ca.y * 0.62 + gy * 0.38;
+        const h2x = cb.x * 0.62 + gx * 0.38, h2y = cb.y * 0.62 + gy * 0.38;
+        const cp1x = s1x * (1 - beta) + h1x * beta, cp1y = s1y * (1 - beta) + h1y * beta;
+        const cp2x = s2x * (1 - beta) + h2x * beta, cp2y = s2y * (1 - beta) + h2y * beta;
+        if (trimA > 0) {
+          const angA = Math.atan2(cp1y - a.sy, cp1x - a.sx);
+          sx0 = a.sx + Math.cos(angA) * trimA;
+          sy0 = a.sy + Math.sin(angA) * trimA;
+        }
+        if (trimB > 0) {
+          const angB = Math.atan2(cp2y - b.sy, cp2x - b.sx);
+          tx0 = b.sx + Math.cos(angB) * trimB;
+          ty0 = b.sy + Math.sin(angB) * trimB;
+        }
+        ctx.moveTo(sx0, sy0);
+        ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, tx0, ty0);
+        endAng = Math.atan2(ty0 - cp2y, tx0 - cp2x);
+        midX = 0.125 * sx0 + 0.375 * cp1x + 0.375 * cp2x + 0.125 * tx0;
+        midY = 0.125 * sy0 + 0.375 * cp1y + 0.375 * cp2y + 0.125 * ty0;
+      } else {
+        const curve = Math.min(24, dist * (isFileMode ? 0.1 : 0.13));
+        const mx = (a.sx + b.sx) / 2 - (dy / dist) * curve;
+        const my = (a.sy + b.sy) / 2 + (dx / dist) * curve;
+        if (trimA > 0) {
+          const angA = Math.atan2(my - a.sy, mx - a.sx);
+          sx0 = a.sx + Math.cos(angA) * trimA;
+          sy0 = a.sy + Math.sin(angA) * trimA;
+        }
+        if (trimB > 0) {
+          const angB = Math.atan2(my - b.sy, mx - b.sx);
+          tx0 = b.sx + Math.cos(angB) * trimB;
+          ty0 = b.sy + Math.sin(angB) * trimB;
+        }
+        ctx.moveTo(sx0, sy0);
+        ctx.quadraticCurveTo(mx, my, tx0, ty0);
+        endAng = Math.atan2(ty0 - my, tx0 - mx);
+        midX = 0.25 * sx0 + 0.5 * mx + 0.25 * tx0;
+        midY = 0.25 * sy0 + 0.5 * my + 0.25 * ty0;
+      }
       ctx.stroke();
 
       // Directional arrowhead on focused, cycle, violation, or heavy edges.
-      if (isHit || isBad || isWarn || (e.data.count || 1) >= 3 || arch.level === "packages") {
-        const ang = Math.atan2(b.sy - my, b.sx - mx);
-        const tipX = b.sx - Math.cos(ang) * (b.sr + 2);
-        const tipY = b.sy - Math.sin(ang) * (b.sr + 2);
-        const arr = 5.5;
+      if (isHit || isBad || isWarn || (!isFileMode && ((e.data.count || 1) >= 3 || arch.level === "packages"))) {
+        const tipOffset = b.openT > 0.08 ? 2 : (b.sr + 2);
+        const tipX = tx0 - Math.cos(endAng) * (b.openT > 0.08 ? 2 : tipOffset);
+        const tipY = ty0 - Math.sin(endAng) * (b.openT > 0.08 ? 2 : tipOffset);
+        const arr = isFileMode && !isHit ? 4.4 : 5.5;
         ctx.fillStyle = stroke;
         ctx.beginPath();
         ctx.moveTo(tipX, tipY);
-        ctx.lineTo(tipX - Math.cos(ang - 0.45) * arr, tipY - Math.sin(ang - 0.45) * arr);
-        ctx.lineTo(tipX - Math.cos(ang + 0.45) * arr, tipY - Math.sin(ang + 0.45) * arr);
+        ctx.lineTo(tipX - Math.cos(endAng - 0.45) * arr, tipY - Math.sin(endAng - 0.45) * arr);
+        ctx.lineTo(tipX - Math.cos(endAng + 0.45) * arr, tipY - Math.sin(endAng + 0.45) * arr);
         ctx.closePath();
         ctx.fill();
       }
-      // Show link count pill on focused links (or heavy >=15 package links) so usage weight is clear without clutter.
-      if ((isHit || (arch.level === "packages" && !focusId && (e.data.count || 1) >= 15)) && (e.data.count || 1) > 1) {
-        const qx = 0.25 * a.sx + 0.5 * mx + 0.25 * b.sx;
-        const qy = 0.25 * a.sy + 0.5 * my + 0.25 * b.sy;
+      if ((isHit || (arch.level === "packages" && !focusId && (e.data.count || 1) >= 15)) && (e.data.count || 1) > 1
+        && midX > 18 && midX < W - 18 && midY > 46 && midY < H - 24) {
         const txt = String(e.data.count);
         ctx.font = `600 9px ${bodyFont}`;
         const tw = ctx.measureText(txt).width;
         ctx.globalAlpha = 0.92;
         ctx.fillStyle = surfaceCol;
-        roundRectPath(ctx, qx - tw / 2 - 4, qy - 6.5, tw + 8, 13, 6);
+        roundRectPath(ctx, midX - tw / 2 - 4, midY - 6.5, tw + 8, 13, 6);
         ctx.fill();
         ctx.strokeStyle = stroke;
         ctx.lineWidth = 0.9;
         ctx.stroke();
         ctx.fillStyle = inkCol;
         ctx.textAlign = "center";
-        ctx.fillText(txt, qx, qy + 3);
+        ctx.fillText(txt, midX, midY + 3);
       }
       ctx.restore();
     }
 
-    // Painter's algorithm sort: back-to-front in 3D, small-to-large in 2D.
-    const drawOrder = [...sim.nodes].sort((a, b) => (sim.dim === "3d" ? b.rz - a.rz : a.r - b.r));
+    // Recursive Zoomable Circle Packing renderer: closed orbs turn into translucent frosted-glass bubbles as you zoom in!
+    const visibleById = new Map();
+    const hitTargets = [];
+    const openTitlePills = [];
+    const innerLabelCandidates = [];
 
-    for (const n of drawOrder) {
+    const drawNodeRecursive = (n, sx, sy, sr, rz, sDepth, depth) => {
+      if (sx + sr < -60 || sx - sr > W + 60 || sy + sr < -60 || sy - sr > H + 60) return;
+      n.sx = sx; n.sy = sy; n.sr = sr; n.rz = rz; n.sDepth = sDepth;
+      const hasKids = Boolean(n.packedChildren?.length);
+      const openT = hasKids ? Math.max(0, Math.min(1, (sr - 28) / 28)) : 0;
+      n.openT = openT;
+      visibleById.set(n.id, { sx, sy, sr, openT, node: n });
+      hitTargets.push({ node: n, sx, sy, sr, depth, openT });
+
       const isSel = n.id === sim.selectedId;
       const isHov = n.id === sim.hoverId;
-      const isNeighbor = Boolean(focusNeighbors?.has(n.id));
-      const dimmed = Boolean(focusId && !isSel && !isHov && !isNeighbor);
+      const isFocusAncestor = Boolean(
+        focusIsNested && (
+          focusTopParent === n
+          || (depth === 1 && focusData?.cluster === n.id)
+        ),
+      );
+      const isNeighbor = Boolean(
+        (depth === 0 && focusNeighbors?.has(n.id))
+        || (depth > 0 && focusInnerNeighbors?.has(n.id))
+        || (depth === 0 && focusIsNested && focusTopParent !== n && focusInnerNeighbors && [...focusInnerNeighbors].some((nid) => sim.childToTopParent.get(nid) === n)),
+      );
+      const dimmed = Boolean(focusId && !isSel && !isHov && !isNeighbor && !isFocusAncestor);
       const baseCol = palette[n.cIdx % palette.length];
-      const depthFade = sim.dim === "3d" ? Math.max(0.28, Math.min(1, (n.sDepth - 0.35) * 1.35)) : 1;
+      const depthFade = sim.dim === "3d" ? Math.max(0.28, Math.min(1, (sDepth - 0.35) * 1.35)) : 1;
       const nodeAlpha = (dimmed ? 0.16 : 0.96) * depthFade;
 
       ctx.save();
       ctx.globalAlpha = nodeAlpha;
 
-      // Soft outer glow for live agents, cycles, selected, or hovered orbs.
-      if (n.data.agents.length || n.data.inCycle || isSel || isHov) {
-        const glowCol = n.data.agents.length ? doneCol : (n.data.inCycle ? badCol : baseCol);
+      // Soft outer glow for live agents, cycles, selected, or hovered orbs (kept subtle when opened into glass).
+      if ((n.data.agents?.length || n.data.inCycle || isSel || isHov) && sr < 190) {
+        const glowCol = n.data.agents?.length ? doneCol : (n.data.inCycle ? badCol : baseCol);
         ctx.beginPath();
-        ctx.arc(n.sx, n.sy, n.sr + 5, 0, Math.PI * 2);
+        ctx.arc(sx, sy, sr + (openT > 0.2 ? 3.5 : 5), 0, Math.PI * 2);
         ctx.fillStyle = glowCol;
-        ctx.globalAlpha = nodeAlpha * 0.24;
+        ctx.globalAlpha = nodeAlpha * (openT > 0.2 ? 0.12 : 0.24);
         ctx.fill();
         ctx.globalAlpha = nodeAlpha;
       }
 
-      // 3D sphere shading (radial highlight gradient) or crisp 2D circle.
-      ctx.beginPath();
-      ctx.arc(n.sx, n.sy, n.sr, 0, Math.PI * 2);
-      if (sim.dim === "3d" && n.sr >= 3.2) {
-        const grad = ctx.createRadialGradient(
-          n.sx - n.sr * 0.34, n.sy - n.sr * 0.34, n.sr * 0.08,
-          n.sx, n.sy, n.sr,
-        );
-        grad.addColorStop(0, isLight ? "rgba(255,255,255,0.92)" : "rgba(255,255,255,0.85)");
-        grad.addColorStop(0.3, baseCol);
-        grad.addColorStop(1, isLight ? "rgba(15,23,42,0.42)" : "rgba(0,0,0,0.65)");
-        ctx.fillStyle = grad;
-      } else {
-        ctx.fillStyle = baseCol;
-      }
-      ctx.fill();
-
-      // Status rings: cycle (red), worktree overlap (amber), dirty worktree (blue), live agent (green), selected (ink).
-      if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents.length || isSel || isHov) {
+      if (openT > 0.02) {
+        // Frosted-glass bubble shell: dims distant clutter behind the lens while showing inner force-packed files clearly.
         ctx.beginPath();
-        ctx.arc(n.sx, n.sy, n.sr + (isSel || isHov ? 2.2 : 1.6), 0, Math.PI * 2);
-        ctx.strokeStyle = isSel || isHov ? inkCol
-          : n.data.inCycle ? badCol
-          : n.data.overlap ? warnCol
-          : n.data.agents.length ? doneCol
-          : workCol;
-        ctx.lineWidth = isSel || isHov ? 1.8 : 1.3;
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fillStyle = bgCol;
+        ctx.globalAlpha = Math.min(0.76, openT * (isLight ? 0.68 : 0.64)) * (dimmed ? 0.3 : 1);
+        ctx.fill();
+
+        const solidFade = (1 - openT) * 0.9 + openT * (isLight ? 0.06 : 0.085);
+        ctx.fillStyle = baseCol;
+        ctx.globalAlpha = nodeAlpha * solidFade;
+        ctx.fill();
+
+        ctx.strokeStyle = (isSel || isHov) ? inkCol : baseCol;
+        ctx.lineWidth = (isSel || isHov) ? 2.2 : (depth === 0 ? 1.55 : 1.25);
+        ctx.globalAlpha = nodeAlpha * (0.42 + openT * 0.5);
         ctx.stroke();
+
+        if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents?.length) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr + 2.4, 0, Math.PI * 2);
+          ctx.strokeStyle = n.data.inCycle ? badCol : (n.data.overlap ? warnCol : (n.data.agents?.length ? doneCol : workCol));
+          ctx.lineWidth = 1.4;
+          ctx.globalAlpha = nodeAlpha * 0.78;
+          ctx.stroke();
+        }
+        if (openT >= 0.3 && sr <= Math.max(W, H) * 0.92 && sy - sr > 40) {
+          openTitlePills.push({
+            sx,
+            sy: sy - sr,
+            sr,
+            col: baseCol,
+            label: n.data.shortLabel || n.data.label,
+            files: n.data.files,
+            depth,
+            isFocus: isSel || isHov || isFocusAncestor,
+          });
+        }
+      } else {
+        // Closed solid orb (3D radial-shaded sphere or crisp 2D circle).
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        if (sim.dim === "3d" && sr >= 3.2) {
+          const grad = ctx.createRadialGradient(sx - sr * 0.34, sy - sr * 0.34, sr * 0.08, sx, sy, sr);
+          grad.addColorStop(0, isLight ? "rgba(255,255,255,0.92)" : "rgba(255,255,255,0.85)");
+          grad.addColorStop(0.3, baseCol);
+          grad.addColorStop(1, isLight ? "rgba(15,23,42,0.42)" : "rgba(0,0,0,0.65)");
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = baseCol;
+        }
+        ctx.fill();
+
+        if (n.data.inCycle || n.data.overlap || n.data.dirtyCount || n.data.agents?.length || isSel || isHov) {
+          ctx.beginPath();
+          ctx.arc(sx, sy, sr + (isSel || isHov ? 2.2 : 1.5), 0, Math.PI * 2);
+          ctx.strokeStyle = isSel || isHov ? inkCol
+            : n.data.inCycle ? badCol
+            : n.data.overlap ? warnCol
+            : n.data.agents?.length ? doneCol
+            : workCol;
+          ctx.lineWidth = isSel || isHov ? 1.8 : 1.25;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // Render unpacked inner children & internal force-organized dependency curves inside the glass bubble!
+      if (openT > 0.05 && hasKids) {
+        const kids = n.packedChildren;
+        const proj = [];
+        for (const c of kids) {
+          let csx, csy, csr, crz, cDepth;
+          if (sim.dim === "3d") {
+            const x1 = c.ox * cosY - c.oz * sinY;
+            const z1 = c.ox * sinY + c.oz * cosY;
+            const y2 = c.oy * cosX - z1 * sinX;
+            const z2 = c.oy * sinX + z1 * cosX;
+            csx = sx + x1 * sr;
+            csy = sy + y2 * sr;
+            csr = Math.max(1.5, c.or * sr * (1 - z2 * 0.14));
+            crz = rz + z2 * sr * 0.35;
+            cDepth = sDepth * Math.max(0.55, 1 - z2 * 0.28);
+          } else {
+            csx = sx + c.ox * sr;
+            csy = sy + c.oy * sr;
+            csr = Math.max(1.5, c.or * sr);
+            crz = 0;
+            cDepth = 1;
+          }
+          c.sx = csx; c.sy = csy; c.sr = csr; c.rz = crz; c.sDepth = cDepth;
+          proj.push(c);
+        }
+
+        // Draw internal sibling-to-sibling dependency curves inside the open bubble.
+        const links = kids.innerLinks || [];
+        if (openT > 0.16 && links.length) {
+          ctx.save();
+          for (const l of links) {
+            const la = l.a, lb = l.b;
+            const isOutL = focusId && la.id === focusId;
+            const isInL = focusId && lb.id === focusId;
+            const isHitL = isOutL || isInL;
+            const ldx = lb.sx - la.sx, ldy = lb.sy - la.sy;
+            const ld = Math.hypot(ldx, ldy) || 1;
+            const lCurve = Math.min(18, ld * 0.14);
+            const lmx = (la.sx + lb.sx) / 2 - (ldy / ld) * lCurve;
+            const lmy = (la.sy + lb.sy) / 2 + (ldx / ld) * lCurve;
+            const colL = isOutL ? workCol : (isInL ? nextCol : baseCol);
+            ctx.strokeStyle = colL;
+            ctx.lineWidth = isHitL ? 1.55 : Math.min(1.6, 0.7 + Math.log2(l.w) * 0.4);
+            ctx.globalAlpha = openT * (isHitL ? 0.92 : (focusId ? 0.08 : (isLight ? 0.32 : 0.36))) * depthFade;
+            ctx.beginPath();
+            ctx.moveTo(la.sx, la.sy);
+            ctx.quadraticCurveTo(lmx, lmy, lb.sx, lb.sy);
+            ctx.stroke();
+
+            if ((isHitL || sr >= 75) && ld > la.sr + lb.sr + 6) {
+              const ang = Math.atan2(lb.sy - lmy, lb.sx - lmx);
+              const tipX = lb.sx - Math.cos(ang) * (lb.sr + 1.5);
+              const tipY = lb.sy - Math.sin(ang) * (lb.sr + 1.5);
+              const arr = isHitL ? 4.8 : 3.4;
+              ctx.fillStyle = colL;
+              ctx.beginPath();
+              ctx.moveTo(tipX, tipY);
+              ctx.lineTo(tipX - Math.cos(ang - 0.45) * arr, tipY - Math.sin(ang - 0.45) * arr);
+              ctx.lineTo(tipX - Math.cos(ang + 0.45) * arr, tipY - Math.sin(ang + 0.45) * arr);
+              ctx.closePath();
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+        }
+
+        // Draw children in painter's order (and allow sub-modules inside packages to open recursively too!).
+        proj.sort((a, b) => (sim.dim === "3d" ? b.rz - a.rz : a.sr - b.sr));
+        ctx.save();
+        ctx.globalAlpha = openT;
+        for (const c of proj) {
+          drawNodeRecursive(c, c.sx, c.sy, c.sr, c.rz, c.sDepth, depth + 1);
+          if (c.openT < 0.3 && (c.sr >= 6.5 || c.id === focusId || focusInnerNeighbors?.has(c.id))) {
+            innerLabelCandidates.push({ node: c, openT, depth: depth + 1 });
+          }
+        }
+        ctx.restore();
+
+        // Quiet "+N more" caption at bottom rim if this module had more files than the packing budget.
+        if (n.data.hiddenChildren > 0 && sr >= 54 && openT > 0.55) {
+          ctx.save();
+          ctx.font = `500 9px ${bodyFont}`;
+          ctx.textAlign = "center";
+          ctx.fillStyle = muteCol;
+          ctx.globalAlpha = openT * 0.78;
+          ctx.fillText(`+${n.data.hiddenChildren} more`, sx, sy + sr - 10);
+          ctx.restore();
+        }
+      }
+    };
+
+    // Painter's algorithm sort for top-level orbs: back-to-front in 3D, small-to-large in 2D.
+    const drawOrder = [...sim.nodes].sort((a, b) => (sim.dim === "3d" ? b.rz - a.rz : a.r - b.r));
+    for (const n of drawOrder) {
+      drawNodeRecursive(n, n.sx, n.sy, n.sr, n.rz, n.sDepth, 0);
+    }
+    sim.hitTargets = hitTargets;
+
+    // Focused nested file/sub-module dependency overlay (shows exact cross-module & internal links on click/hover!).
+    if (focusIsNested) {
+      ctx.save();
+      const resolvePt = (id) => {
+        const vis = visibleById.get(id);
+        if (vis) return { x: vis.sx, y: vis.sy, r: vis.sr };
+        const top = sim.childToTopParent.get(id);
+        if (top) return { x: top.sx, y: top.sy, r: top.sr };
+        return null;
+      };
+      for (const [f, t] of sim.innerEdgePairs) {
+        if (f !== focusId && t !== focusId) continue;
+        const pa = resolvePt(f), pb = resolvePt(t);
+        if (!pa || !pb) continue;
+        // Skip internal links already drawn strongly when both endpoints share the same parent, OR overdraw crisp highlight.
+        const isOutE = f === focusId;
+        const stroke = isOutE ? workCol : nextCol;
+        const dx = pb.x - pa.x, dy = pb.y - pa.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist < 4) continue;
+        const curve = Math.min(26, dist * 0.14);
+        const mx = (pa.x + pb.x) / 2 - (dy / dist) * curve;
+        const my = (pa.y + pb.y) / 2 + (dx / dist) * curve;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.65;
+        ctx.globalAlpha = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(pa.x, pa.y);
+        ctx.quadraticCurveTo(mx, my, pb.x, pb.y);
+        ctx.stroke();
+
+        const ang = Math.atan2(pb.y - my, pb.x - mx);
+        const tipX = pb.x - Math.cos(ang) * (pb.r + 2);
+        const tipY = pb.y - Math.sin(ang) * (pb.r + 2);
+        ctx.fillStyle = stroke;
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(tipX - Math.cos(ang - 0.45) * 5, tipY - Math.sin(ang - 0.45) * 5);
+        ctx.lineTo(tipX - Math.cos(ang + 0.45) * 5, tipY - Math.sin(ang + 0.45) * 5);
+        ctx.closePath();
+        ctx.fill();
       }
       ctx.restore();
     }
 
-    // Collision-checked label boxes so dense hubs never turn into unreadable text smudges.
+    // Collision-checked label boxes so dense hubs and unpacked files never turn into unreadable text smudges.
     const placedLabels = [];
     const tryPlaceLabel = (x, y, w, h) => {
       const pad = 3;
       const box = { x1: x - w / 2 - pad, y1: y - h - 1, x2: x + w / 2 + pad, y2: y + 3 };
-      if (box.y1 < 38 || box.y2 > H - 24 || box.x1 < 6 || box.x2 > W - 6) return false;
+      if (box.y1 < 38 || box.y2 > H - 22 || box.x1 < 6 || box.x2 > W - 6) return false;
       for (const p of placedLabels) {
         if (box.x1 < p.x2 && box.x2 > p.x1 && box.y1 < p.y2 && box.y2 > p.y1) return false;
       }
@@ -3932,8 +4597,9 @@ function renderArchGraph(arch) {
       return true;
     };
 
-    // Floating Agent Logo Badges perched cleanly over each active agent's bubbled zone (highest label priority!).
+    // 1. Floating Agent Logo Badges perched cleanly over each active agent's bubbled zone (skip if zoomed deep past the zone).
     for (const { zone, zNodes, theme, col } of activeZones) {
+      if (zNodes.every((zn) => zn.sr > 180)) continue;
       let zx = 0, minSy = Infinity;
       for (const zn of zNodes) {
         zx += zn.sx;
@@ -3953,7 +4619,6 @@ function renderArchGraph(arch) {
       const pillH = 20;
       let px = Math.max(pillW / 2 + 8, Math.min(W - pillW / 2 - 8, zx));
       let py = Math.max(46 + pillH / 2, minSy - 16);
-      // Try gently shifting down if another badge already claimed the exact spot.
       for (let attempt = 0; attempt < 3; attempt++) {
         if (tryPlaceLabel(px, py + pillH / 2, pillW + 4, pillH + 2)) break;
         py += 23;
@@ -3968,7 +4633,6 @@ function renderArchGraph(arch) {
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
-      // Circular logo medallion on the left of the pill.
       const iconCx = left + 11;
       const iconCy = py;
       ctx.beginPath();
@@ -3998,16 +4662,74 @@ function renderArchGraph(arch) {
       ctx.restore();
     }
 
-    // Collision-checked 2D cluster halo labels (with clean backdrop so they never clash with agent pills or orbs).
+    // 2. Open frosted-glass bubble top-rim title pills (perched on the rim so inner files stay unobstructed).
+    for (const p of openTitlePills.sort((a, b) => (b.isFocus - a.isFocus) || (b.sr - a.sr))) {
+      const txt = `${clip(p.label, 24)} · ${p.files}f`;
+      ctx.save();
+      ctx.font = `600 ${p.depth === 0 ? "10.5px" : "9.5px"} ${bodyFont}`;
+      const tw = ctx.measureText(txt).width;
+      const pw = tw + 14;
+      const ph = p.depth === 0 ? 18 : 16;
+      const px = Math.max(pw / 2 + 8, Math.min(W - pw / 2 - 8, p.sx));
+      const py = Math.max(48, Math.min(H - 28, p.sy));
+      if (!tryPlaceLabel(px, py + ph / 2, pw + 2, ph + 2)) { ctx.restore(); continue; }
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = surfaceCol;
+      roundRectPath(ctx, px - pw / 2, py - ph / 2, pw, ph, ph / 2);
+      ctx.fill();
+      ctx.strokeStyle = p.col;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.fillStyle = inkCol;
+      ctx.textAlign = "center";
+      ctx.fillText(txt, px, py + 3.2);
+      ctx.restore();
+    }
+
+    // 3. Unpacked inner file / sub-module labels inside open glass bubbles!
+    if (innerLabelCandidates.length) {
+      ctx.save();
+      ctx.textAlign = "center";
+      innerLabelCandidates.sort((a, b) => {
+        if (a.node.id === focusId) return -1;
+        if (b.node.id === focusId) return 1;
+        const an = focusInnerNeighbors?.has(a.node.id) ? 1 : 0;
+        const bn = focusInnerNeighbors?.has(b.node.id) ? 1 : 0;
+        if (an !== bn) return bn - an;
+        return (b.node.sr - a.node.sr) || (b.node.deg - a.node.deg);
+      });
+      for (const { node: c, openT } of innerLabelCandidates) {
+        const isFocus = c.id === focusId;
+        const isNeigh = Boolean(focusInnerNeighbors?.has(c.id));
+        if (focusId && !isFocus && !isNeigh && c.sr < 12) continue;
+        ctx.font = `${isFocus ? "600 10.5px" : "500 9px"} ${bodyFont}`;
+        const raw = c.data.shortLabel || c.data.label;
+        const label = clip(raw, isFocus ? 28 : (c.sr > 16 ? 20 : 14));
+        const tw = ctx.measureText(label).width;
+        const lx = c.sx;
+        const ly = c.sy + c.sr + 10;
+        if (!isFocus && !tryPlaceLabel(lx, ly, tw + 5, 10)) continue;
+        if (isFocus) placedLabels.push({ x1: lx - tw / 2 - 5, y1: ly - 10, x2: lx + tw / 2 + 5, y2: ly + 3 });
+        ctx.fillStyle = bgCol;
+        ctx.globalAlpha = (isFocus ? 0.94 : 0.78) * openT;
+        ctx.fillRect(lx - tw / 2 - 3, ly - 8.5, tw + 6, 11);
+        ctx.globalAlpha = (isFocus ? 1 : (isNeigh ? 0.95 : 0.88)) * openT * c.sDepth;
+        ctx.fillStyle = isFocus ? inkCol : (isNeigh ? inkCol : muteCol);
+        ctx.fillText(label, lx, ly);
+      }
+      ctx.restore();
+    }
+
+    // 4. Collision-checked 2D cluster halo labels.
     for (const h of clusterHaloLabels.sort((a, b) => b.count - a.count)) {
       const text = clip(h.cid, 24);
       ctx.save();
       ctx.font = `600 10px ${bodyFont}`;
       ctx.textAlign = "center";
       const tw = ctx.measureText(text).width;
-      const ly = Math.max(50, h.ly);
+      const ly = Math.max(54, h.ly);
       if (!tryPlaceLabel(h.mx, ly, tw + 8, 12)) { ctx.restore(); continue; }
-      ctx.globalAlpha = focusId ? 0.42 : 0.9;
+      ctx.globalAlpha = (focusId ? 0.42 : 0.9) * haloFade;
       ctx.fillStyle = bgCol;
       ctx.fillRect(h.mx - tw / 2 - 4, ly - 10, tw + 8, 13);
       ctx.fillStyle = h.col;
@@ -4016,7 +4738,7 @@ function renderArchGraph(arch) {
     }
 
     // Floating 3D cluster labels placed cleanly above each cluster's top sphere.
-    if (sim.dim === "3d" && arch.level !== "packages" && clusterGroups.size > 1) {
+    if (sim.dim === "3d" && arch.level !== "packages" && clusterGroups.size > 1 && haloFade > 0.35) {
       const sortedClusters = [...clusterGroups.entries()].sort((a, b) => b[1].length - a[1].length);
       for (const [cid, list] of sortedClusters) {
         if (list.length < 2) continue;
@@ -4033,9 +4755,9 @@ function renderArchGraph(arch) {
         ctx.font = `600 10px ${bodyFont}`;
         ctx.textAlign = "center";
         const tw = ctx.measureText(text).width;
-        const ly = Math.max(50, minSy - 7);
+        const ly = Math.max(54, minSy - 7);
         if (!tryPlaceLabel(mx, ly, tw + 8, 12)) { ctx.restore(); continue; }
-        ctx.globalAlpha = (focusId ? 0.38 : 0.88) * Math.min(1, md + 0.15);
+        ctx.globalAlpha = (focusId ? 0.38 : 0.88) * Math.min(1, md + 0.15) * haloFade;
         ctx.fillStyle = bgCol;
         ctx.fillRect(mx - tw / 2 - 4, ly - 10, tw + 8, 13);
         ctx.fillStyle = col;
@@ -4044,16 +4766,17 @@ function renderArchGraph(arch) {
       }
     }
 
-    // Crisp priority-ordered, collision-free node labels: focused first, then top neighbors or key modules/packages.
+    // 5. Crisp priority-ordered, collision-free labels for closed top-level orbs.
     ctx.save();
     ctx.textAlign = "center";
     const showAllLabels = sim.zoom > 1.5 || sim.nodes.length <= 45;
     const labelCandidates = sim.nodes
       .filter((n) => {
+        if (n.openT >= 0.3) return false; // Open bubbles already have their crisp top-rim title pill!
         const isFocus = n.id === focusId;
         const isNeigh = Boolean(focusNeighbors?.has(n.id));
         if (focusId) return isFocus || isNeigh;
-        return showAllLabels || n.r >= 9.5 || n.data.agents.length > 0 || n.data.providers?.length > 0;
+        return showAllLabels || n.r >= (isFileMode ? 7.6 : 9.5) || (isFileMode && n.deg >= 6) || n.data.agents.length > 0 || n.data.providers?.length > 0;
       })
       .sort((a, b) => {
         if (a.id === focusId) return -1;
@@ -4121,16 +4844,36 @@ function renderArchGraph(arch) {
   };
 
   const hitTest = (mx, my) => {
-    // Check front-most nodes first in 3D, largest/nearest in 2D.
-    const ordered = [...sim.nodes].sort((a, b) => (sim.dim === "3d" ? a.rz - b.rz : a.r - b.r));
-    let best = null;
-    let bestD = Infinity;
-    for (const n of ordered) {
-      const d = Math.hypot(mx - n.sx, my - n.sy);
-      const pad = Math.max(n.sr + 5, 9);
-      if (d <= pad && d < bestD) { best = n; bestD = d; }
+    const targets = sim.hitTargets || [];
+    // Check deepest nested visible children first so hovering/clicking inside an open glass bubble picks the exact file!
+    for (let wantDepth = 2; wantDepth >= 1; wantDepth--) {
+      let best = null, bestD = Infinity;
+      for (let i = targets.length - 1; i >= 0; i--) {
+        const t = targets[i];
+        if (t.depth !== wantDepth) continue;
+        const d = Math.hypot(mx - t.sx, my - t.sy);
+        const pad = Math.max(t.sr + 3, 6.5);
+        if (d <= pad && d < bestD) { best = t.node; bestD = d; }
+      }
+      if (best) return best;
     }
-    return best;
+    // Then check top-level orbs (closed orbs first, then enclosing open glass bubbles).
+    let bestClosed = null, bestClosedD = Infinity;
+    let bestOpen = null, bestOpenD = Infinity;
+    for (let i = targets.length - 1; i >= 0; i--) {
+      const t = targets[i];
+      if (t.depth !== 0) continue;
+      const d = Math.hypot(mx - t.sx, my - t.sy);
+      const pad = t.openT >= 0.35 ? t.sr : Math.max(t.sr + 5, 9);
+      if (d <= pad) {
+        if (t.openT < 0.35) {
+          if (d < bestClosedD) { bestClosed = t.node; bestClosedD = d; }
+        } else if (d < bestOpenD) {
+          bestOpen = t.node; bestOpenD = d;
+        }
+      }
+    }
+    return bestClosed || bestOpen;
   };
 
   let downPos = null;
@@ -4144,7 +4887,8 @@ function renderArchGraph(arch) {
     sim.dragging = true;
     canvas.setPointerCapture(ev.pointerId);
     const hit = hitTest(mx, my);
-    if (hit && sim.dim === "2d") {
+    // Only drag-move closed top-level orbs; dragging inside an open glass bubble or on a nested file pans smoothly!
+    if (hit && !hit.isNested && sim.dim === "2d" && (hit.openT || 0) < 0.35) {
       sim.dragNode = hit;
       hit.pinned = true;
       sim.reheat(0.2);
@@ -4215,7 +4959,19 @@ function renderArchGraph(arch) {
   canvas.ondblclick = (ev) => {
     const rect = canvas.getBoundingClientRect();
     const hit = hitTest(ev.clientX - rect.left, ev.clientY - rect.top);
-    if (hit && !hit.data.isFile) {
+    if (!hit) {
+      sim.fit(canvas.clientWidth || 540, canvas.clientHeight || 410, false);
+      sim.wake();
+      return;
+    }
+    if (!hit.data.isFile && hit.packedChildren?.length) {
+      ui.archPick = hit.id;
+      sim.selectedId = hit.id;
+      sim.flyToNode(hit.id);
+      updateArchInspectorOnly();
+      return;
+    }
+    if (!hit.data.isFile) {
       ui.archScope = hit.id;
       ui.archLevel = arch.level === "packages" ? "subsystems" : "files";
       ui.archClusterFilter = "";
@@ -4228,10 +4984,10 @@ function renderArchGraph(arch) {
     ev.preventDefault();
     const rawDy = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
     const dy = Math.max(-36, Math.min(36, rawDy));
-    // Ultra-calm exponential zoom scaled to pixel delta (Mac trackpad friendly, no crazy jump).
-    const speed = ev.ctrlKey ? 0.0055 : 0.0011;
+    // Ultra-calm exponential zoom scaled to pixel delta (Mac trackpad friendly, smooth all the way inside nested files).
+    const speed = ev.ctrlKey ? 0.0055 : 0.0012;
     const prevZ = sim.targetZoom;
-    const nextZ = Math.max(0.4, Math.min(2.8, prevZ * Math.exp(-dy * speed)));
+    const nextZ = Math.max(0.38, Math.min(28, prevZ * Math.exp(-dy * speed)));
     if (Math.abs(nextZ - prevZ) < 0.0005) return;
     if (sim.dim === "2d") {
       const rect = canvas.getBoundingClientRect();
@@ -4276,7 +5032,7 @@ function renderArchGraph(arch) {
 
   const inspectHost = el("div");
   inspectHost.id = "arch-inspect-host";
-  const initialCard = buildArchInspector(arch, nodes, edges);
+  const initialCard = buildArchInspector(arch, nodes, edges, sim);
   if (initialCard) inspectHost.append(initialCard);
 
   return [stage, clusterLegend, inspectHost].filter(Boolean);
