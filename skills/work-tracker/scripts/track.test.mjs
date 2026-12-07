@@ -9,6 +9,7 @@ import {
   projectArch,
   scanRepoArch,
 } from "./arch.mjs";
+import { recentAgentActivity } from "./usage.mjs";
 import {
   RepoCache,
   readEventsPage,
@@ -689,6 +690,24 @@ test("polyglot architecture scanner detects JS/Python/Rust imports, cycles, boun
   assert.equal(converted.edges.length, 1);
   assert.equal(converted.violations.length, 1);
   assert.equal(converted.violations[0].rule, "no-b");
+
+  // Session log activity scanner reads live Claude and Antigravity (Gemini) file edits cleanly.
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-act-home-"));
+  try {
+    const claudeProj = path.join(fakeHome, ".claude", "projects", fs.realpathSync(root).replace(/[^a-zA-Z0-9]/g, "-"));
+    fs.mkdirSync(claudeProj, { recursive: true });
+    fs.writeFileSync(path.join(claudeProj, "s1.jsonl"), `${JSON.stringify({
+      timestamp: nowIso,
+      message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: path.join(root, "src/core/engine.ts") } }] },
+    })}\n`);
+    const acts = recentAgentActivity(tracker, { windowMs: 3600_000, home: fakeHome });
+    assert.equal(acts.length, 1);
+    assert.equal(acts[0].provider, "claude");
+    assert.equal(acts[0].touches[0].kind, "edit");
+    assert.ok(acts[0].touches[0].file.endsWith("src/core/engine.ts"));
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
 
   // Architecture click actions queue untargeted fixes and arch wishlist items cleanly.
   const fixLines = applyAction(tracker, { type: "arch", mode: "fix", target: "src/core", text: "break cycle engine <-> helper" }, env);

@@ -21,8 +21,8 @@ import {
   serverFile,
   stateDir,
 } from "./store.mjs";
-import { projectArch, scanRepoArch } from "./arch.mjs";
-import { collect } from "./usage.mjs";
+import { projectArch, refreshArchActivity, scanRepoArch, scanWorktrees } from "./arch.mjs";
+import { collect, recentAgentActivity } from "./usage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, "..");
@@ -32,7 +32,8 @@ const ICONS_DIR = path.join(SKILL_DIR, "assets", "icons");
 const DEFAULT_PORT = 47831;
 const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 60 * 1000);
 const USAGE_TTL_MS = Math.max(1000, Number(process.env.WORK_TRACKER_USAGE_TTL_MS) || 15000);
-const ARCH_TTL_MS = Math.max(2000, Number(process.env.WORK_TRACKER_ARCH_TTL_MS) || 20000);
+const ARCH_TTL_MS = Math.max(2000, Number(process.env.WORK_TRACKER_ARCH_TTL_MS) || 30000);
+const ARCH_LIVE_TTL_MS = 4000;
 const HEARTBEAT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_TOUCHES_PER_THREAD = 150;
 const VERSION = hubVersion(SKILL_DIR);
@@ -160,18 +161,37 @@ function loadUsage(entry) {
   return entry.usage;
 }
 
+function mergeHeartbeats(entry, worktreePaths) {
+  const hookList = activeHeartbeats(entry.slug) || [];
+  let sessionList = [];
+  try {
+    sessionList = recentAgentActivity(entry.tracker, { windowMs: HEARTBEAT_TTL_MS, worktreePaths });
+  } catch {}
+  return [...hookList, ...sessionList];
+}
+
 function loadArch(entry, { refresh = false } = {}) {
   const now = Date.now();
-  if (!refresh && entry.arch && now - entry.archAt < ARCH_TTL_MS) return entry.arch;
   entry.cache.sync();
   const workingTasks = [...entry.cache.tasks.values()]
     .filter((t) => t.kind !== "wish" && t.status === "working")
     .map((t) => ({ id: t.id, title: t.title, agent: t.agent || null, model: t.model || null, thread: t.thread || null, updatedAt: t.updatedAt || null }));
+  if (!refresh && entry.arch && now - entry.archAt < ARCH_TTL_MS) {
+    if (now - (entry.archLiveAt || 0) >= ARCH_LIVE_TTL_MS) {
+      const wtPaths = (entry.arch.worktrees || []).map((w) => w.path);
+      refreshArchActivity(entry.arch, { heartbeats: mergeHeartbeats(entry, wtPaths), workingTasks });
+      entry.archLiveAt = now;
+    }
+    return entry.arch;
+  }
+  const root = fs.realpathSync(path.dirname(entry.tracker));
+  const wtPaths = scanWorktrees(root).map((w) => w.path);
   entry.arch = scanRepoArch(entry.tracker, {
-    heartbeats: activeHeartbeats(entry.slug) || [],
+    heartbeats: mergeHeartbeats(entry, wtPaths),
     workingTasks,
   });
   entry.archAt = now;
+  entry.archLiveAt = now;
   return entry.arch;
 }
 
@@ -194,7 +214,7 @@ function ensureEntry(slug) {
   }
   const cache = new RepoCache(reg.tracker, { maxHistory: 100, maxTaskLog: 30 });
   cache.sync();
-  entry = { slug, tracker: reg.tracker, cache, watcher: null, timer: null, usage: null, usageAt: 0, arch: null, archAt: 0 };
+  entry = { slug, tracker: reg.tracker, cache, watcher: null, timer: null, usage: null, usageAt: 0, arch: null, archAt: 0, archLiveAt: 0 };
   try {
     entry.watcher = fs.watch(reg.tracker, (_kind, filename) => {
       if (filename && filename !== "events.jsonl") return;
