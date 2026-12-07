@@ -2056,6 +2056,13 @@ const SKINS = [
 const HARNESS_SKIN = { "t3-code": "t3-code", cursor: "cursor", vscode: "vscode", claude: "claude", codex: "t3-code" };
 const HARNESS_LABEL = { "t3-code": "T3 Code", cursor: "Cursor", vscode: "VS Code", claude: "Claude", codex: "Codex" };
 const SKIN_KEY = "work-tracker-skin";
+const UI_STATE_KEY = "work-tracker-ui-v1";
+const VALID_TABS = new Set(["tree", "map", "arch", "wishlist", "history", "spending"]);
+const VALID_ARCH_SUB = new Set(["graph", "tree", "issues"]);
+const VALID_ARCH_LEVEL = new Set(["packages", "subsystems", "files"]);
+const VALID_ARCH_DIM = new Set(["2d", "3d"]);
+const VALID_ARCH_EDGES = new Set(["all", "heavy", "cross", "loops"]);
+const VALID_ARCH_WIN = new Set([15, 60, 0]);
 const OFFLINE_POLL_MS = 5000;
 const STALE_MS = 15000;
 const STALL_MS = 20 * 60 * 1000;
@@ -2073,6 +2080,8 @@ const ui = {
   archScope: "", archPick: null, archClusterFilter: "", archDirs: new Set(), archLoading: false, archNoteTarget: null,
 };
 try { ui.skin = localStorage.getItem(SKIN_KEY) || "auto"; } catch {}
+let booted = false;
+let lastSavedUiSig = "";
 let data = null;
 let state = null;
 let archData = null;
@@ -2088,6 +2097,75 @@ let sseTarget = "";
 let reconnectTimer = 0;
 let drafts = {};
 try { drafts = JSON.parse(localStorage.getItem(DRAFTS)) || {}; } catch {}
+
+function readSavedUi() {
+  try { return JSON.parse(localStorage.getItem(UI_STATE_KEY)) || {}; } catch { return {}; }
+}
+
+function restoreUiState() {
+  const saved = readSavedUi();
+  const params = new URLSearchParams(location.search);
+  const urlTab = params.get("tab");
+  const urlArchSub = params.get("arch");
+  const urlScope = params.get("scope");
+
+  if (VALID_TABS.has(urlTab)) ui.tab = urlTab;
+  else if (VALID_TABS.has(saved.tab)) ui.tab = saved.tab;
+
+  if (VALID_ARCH_SUB.has(urlArchSub)) ui.archSub = urlArchSub;
+  else if (VALID_ARCH_SUB.has(saved.archSub)) ui.archSub = saved.archSub;
+
+  if (VALID_ARCH_LEVEL.has(saved.archLevel)) ui.archLevel = saved.archLevel;
+  if (VALID_ARCH_DIM.has(saved.archDim)) ui.archDim = saved.archDim;
+  if (VALID_ARCH_EDGES.has(saved.archEdges)) ui.archEdges = saved.archEdges;
+  if (VALID_ARCH_WIN.has(Number(saved.archWindow))) ui.archWindow = Number(saved.archWindow);
+
+  if (urlScope) ui.archScope = urlScope;
+  else if (activeSlug && typeof saved.scopes?.[activeSlug] === "string") ui.archScope = saved.scopes[activeSlug];
+}
+restoreUiState();
+
+function persistUiState() {
+  if (!booted) return;
+  const sig = `${ui.viewMode}|${activeSlug || ""}|${ui.tab}|${ui.archSub}|${ui.archLevel}|${ui.archDim}|${ui.archEdges}|${ui.archWindow}|${ui.archScope}`;
+  if (sig === lastSavedUiSig) return;
+  lastSavedUiSig = sig;
+  try {
+    const prev = readSavedUi();
+    const scopes = prev.scopes && typeof prev.scopes === "object" ? { ...prev.scopes } : {};
+    if (activeSlug) {
+      if (ui.archScope) scopes[activeSlug] = ui.archScope;
+      else delete scopes[activeSlug];
+    }
+    localStorage.setItem(UI_STATE_KEY, JSON.stringify({
+      tab: ui.tab,
+      archSub: ui.archSub,
+      archLevel: ui.archLevel,
+      archDim: ui.archDim,
+      archEdges: ui.archEdges,
+      archWindow: ui.archWindow,
+      scopes,
+    }));
+  } catch {}
+  if (location.protocol.startsWith("http")) {
+    const nextUrl = new URL(location.href);
+    if (ui.viewMode === "repo" && activeSlug) {
+      nextUrl.searchParams.set("repo", activeSlug);
+      if (ui.tab !== "tree") nextUrl.searchParams.set("tab", ui.tab);
+      else nextUrl.searchParams.delete("tab");
+      if (ui.tab === "arch" && ui.archSub !== "graph") nextUrl.searchParams.set("arch", ui.archSub);
+      else nextUrl.searchParams.delete("arch");
+      if (ui.tab === "arch" && ui.archScope) nextUrl.searchParams.set("scope", ui.archScope);
+      else nextUrl.searchParams.delete("scope");
+    } else if (ui.viewMode === "overview") {
+      nextUrl.searchParams.delete("repo");
+      nextUrl.searchParams.delete("tab");
+      nextUrl.searchParams.delete("arch");
+      nextUrl.searchParams.delete("scope");
+    }
+    if (nextUrl.href !== location.href) history.replaceState({ repo: ui.viewMode === "repo" ? activeSlug : null, tab: ui.tab }, "", nextUrl);
+  }
+}
 
 function hubBase() {
   if (!hubConfig?.port) return "";
@@ -3453,6 +3531,8 @@ function renderArchGraph(arch) {
 
   const stage = el("div", "arch-stage");
   const canvas = el("canvas");
+  canvas.dataset.edges = ui.archEdges;
+  canvas.dataset.spin = String(ui.archSpin);
   stage.append(canvas);
   sim.canvas = canvas;
 
@@ -4831,6 +4911,7 @@ async function loadOlderHistory() {
 function render() {
   applySkin();
   syncRepoPicker();
+  persistUiState();
   const aboutEl = document.getElementById("project-about");
   const summaryEl = document.getElementById("summary");
   const tabsEl = document.getElementById("tabs");
@@ -5002,6 +5083,18 @@ function render() {
   }
 
   if (ui.tab === "arch") {
+    const wantKey = `${activeSlug}|${ui.archLevel}|${ui.archScope}|${ui.archWindow}`;
+    const wantSig = archData ? `${activeSlug}|${archData.level}|${archData.scope}|${ui.archDim}|${ui.query}|${ui.archClusterFilter}|${archSim?.rawNodes?.length ?? ""}` : "";
+    const sameGraphMounted = ui.archSub === "graph"
+      && archData && archKey === wantKey
+      && archSim && archSim.sig === wantSig
+      && archSim.canvas && view.contains(archSim.canvas)
+      && archSim.canvas.dataset.edges === ui.archEdges
+      && archSim.canvas.dataset.spin === String(ui.archSpin);
+    if (sameGraphMounted) {
+      archSim.wake();
+      return;
+    }
     view.replaceChildren(...renderArch());
     return;
   }
@@ -5143,8 +5236,13 @@ document.addEventListener("click", (event) => {
 window.addEventListener("resize", positionRepoMenu);
 window.addEventListener("popstate", () => {
   closeRepoMenu();
-  const slug = new URLSearchParams(location.search).get("repo");
-  if (slug) selectRepo(slug, { push: false });
+  const params = new URLSearchParams(location.search);
+  const slug = params.get("repo");
+  const urlTab = params.get("tab");
+  const urlArch = params.get("arch");
+  ui.tab = VALID_TABS.has(urlTab) ? urlTab : "tree";
+  ui.archSub = VALID_ARCH_SUB.has(urlArch) ? urlArch : "graph";
+  if (slug) selectRepo(slug, { push: false, scope: params.get("scope") || "" });
   else openOverview({ push: false });
 });
 document.getElementById("lightbox-close").onclick = closeLightbox;
@@ -5218,7 +5316,7 @@ setInterval(() => {
 
 function safeRender() {
   const typing = document.activeElement?.matches(".ask input, .nudge-input, .ov-toolbar input, .rm-search");
-  if (!window.getSelection().toString() && !typing) render();
+  if (!window.getSelection().toString() && !typing && !archSim?.dragging) render();
 }
 
 function load(file, then, fail = () => {}) {
@@ -5233,6 +5331,17 @@ async function fetchRepoList() {
   if (!hubConfig) return false;
   try {
     const res = await fetch(hubUrl("/api/repos"), { headers: hubHeaders(), signal: AbortSignal.timeout(3000) });
+    if (res.status === 403 && hubConfig.origin && location.protocol.startsWith("http")) {
+      // Hub restarted with a new session token: reload once so URL + saved tab stay intact with the fresh token.
+      try {
+        const last = Number(sessionStorage.getItem("work-tracker-reloaded-at") || 0);
+        if (Date.now() - last > 5000) {
+          sessionStorage.setItem("work-tracker-reloaded-at", String(Date.now()));
+          location.reload();
+        }
+      } catch {}
+      return false;
+    }
     if (!res.ok) return false;
     const body = await res.json();
     repoList = Array.isArray(body.repos) ? body.repos : [];
@@ -5325,14 +5434,14 @@ function scheduleReconnect() {
   }, OFFLINE_POLL_MS);
 }
 
-async function selectRepo(slug, { push = true } = {}) {
+async function selectRepo(slug, { push = true, scope = "" } = {}) {
   ui.viewMode = "repo";
   activeSlug = slug;
   archData = null;
   archKey = "";
   stopArchSim();
   archSim = null;
-  ui.archScope = "";
+  ui.archScope = scope;
   ui.archClusterFilter = "";
   ui.archPick = null;
   ui.archDirs.clear();
@@ -5346,7 +5455,10 @@ async function selectRepo(slug, { push = true } = {}) {
   if (push && location.protocol.startsWith("http")) {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.set("repo", slug);
-    history.pushState({ repo: slug }, "", nextUrl);
+    if (ui.tab !== "tree") nextUrl.searchParams.set("tab", ui.tab);
+    else nextUrl.searchParams.delete("tab");
+    nextUrl.searchParams.delete("scope");
+    history.pushState({ repo: slug, tab: ui.tab }, "", nextUrl);
   }
   await fetchActiveRepo();
   connectStream();
@@ -5359,6 +5471,9 @@ async function openOverview({ push = true } = {}) {
   if (push && location.protocol.startsWith("http")) {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.delete("repo");
+    nextUrl.searchParams.delete("tab");
+    nextUrl.searchParams.delete("arch");
+    nextUrl.searchParams.delete("scope");
     history.pushState({ repo: null }, "", nextUrl);
   }
   await fetchRepoList();
@@ -5392,6 +5507,7 @@ function loadOfflineSnapshot(tryHub = true) {
 }
 
 async function boot() {
+  booted = true;
   applySkin();
   if (window.TRACKER_HUB?.origin) {
     hubConfig = window.TRACKER_HUB;
