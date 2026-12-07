@@ -1627,6 +1627,7 @@
     height: 100%;
     cursor: grab;
   }
+  .arch-stage canvas.pan-mode { cursor: move; }
   .arch-stage canvas.dragging { cursor: grabbing; }
   .arch-stage canvas.pointer { cursor: pointer; }
   .arch-hud {
@@ -2088,7 +2089,7 @@ const ui = {
   said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
-  archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", archEdges: "all", archSpin: false,
+  archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", arch3dMode: "rotate", archEdges: "all", archSpin: false,
   archScope: "", archPick: null, archClusterFilter: "", archDirs: new Set(), archLoading: false, archNoteTarget: null,
 };
 try { ui.skin = localStorage.getItem(SKIN_KEY) || "auto"; } catch {}
@@ -3954,18 +3955,29 @@ function renderArchGraph(arch) {
   stage.append(canvas);
   sim.canvas = canvas;
 
-  // Top-left HUD: 2D / 3D toggle + 3D spin.
+  // Top-left HUD: 2D / 3D toggle + 3D Rotate/Drag toggle (⌘) + Spin.
   const dimBtn = (d, label) => {
     const b = el("button", ui.archDim === d ? "on" : "", label);
     b.onclick = () => { ui.archDim = d; render(); };
     return b;
   };
+  const mode3dSeg = ui.archDim === "3d" ? (() => {
+    const mk = (m, label) => {
+      const b = el("button", effective3dMode() === m ? "on" : "", label);
+      b.dataset.arch3dMode = m;
+      b.title = "Tap or hold ⌘ to toggle Rotate / Drag";
+      b.onclick = () => { ui.arch3dMode = m; sync3dModeUi(); };
+      return b;
+    };
+    return el("div", "arch-seg", mk("rotate", "Rotate"), mk("drag", "Drag"));
+  })() : null;
   const spinBtn = ui.archDim === "3d" ? (() => {
     const b = el("button", `arch-zoom-btn${ui.archSpin ? " on" : ""}`, ui.archSpin ? "Pause spin" : "Spin");
     b.onclick = () => { ui.archSpin = !ui.archSpin; sim.wake(); render(); };
     return b;
   })() : null;
-  stage.append(el("div", "arch-hud tl", el("div", "arch-seg", dimBtn("2d", "2D"), dimBtn("3d", "3D")), spinBtn));
+  stage.append(el("div", "arch-hud tl", el("div", "arch-seg", dimBtn("2d", "2D"), dimBtn("3d", "3D")), mode3dSeg, spinBtn));
+  if (ui.archDim === "3d") canvas.classList.toggle("pan-mode", effective3dMode() === "drag");
 
   // Top-right HUD: edge density filter + zoom controls.
   const edgeBtn = (mode, label) => {
@@ -3988,7 +4000,7 @@ function renderArchGraph(arch) {
     zoomIn, zoomOut, zoomFit));
 
   stage.append(el("div", "arch-hud bl",
-    `${ui.archDim === "3d" ? "Drag orbit · scroll or dbl-click ball to zoom inside" : "Scroll or dbl-click ball to zoom inside · dbl-click empty to fit"} · size = LOC`));
+    `${ui.archDim === "3d" ? "⌘ tap/hold: rotate ↔ drag · scroll or dbl-click ball to zoom inside" : "Scroll or dbl-click ball to zoom inside · dbl-click empty to fit"} · size = LOC`));
   const tip = el("div", "arch-hud br");
   tip.hidden = true;
   sim.tipEl = tip;
@@ -4882,7 +4894,14 @@ function renderArchGraph(arch) {
     const rect = canvas.getBoundingClientRect();
     const mx = ev.clientX - rect.left;
     const my = ev.clientY - rect.top;
-    downPos = { x: ev.clientX, y: ev.clientY, panX: sim.targetPanX, panY: sim.targetPanY, rotX: sim.targetRotX, rotY: sim.targetRotY };
+    const mode3d = sim.dim === "3d" ? effective3dMode(Boolean(ev.metaKey || cmdDown)) : "drag";
+    if (ev.metaKey || cmdDown) cmdDragUsed = true;
+    downPos = {
+      x: ev.clientX, y: ev.clientY,
+      panX: sim.targetPanX, panY: sim.targetPanY,
+      rotX: sim.targetRotX, rotY: sim.targetRotY,
+      mode: mode3d,
+    };
     moved = false;
     sim.dragging = true;
     canvas.setPointerCapture(ev.pointerId);
@@ -4904,6 +4923,20 @@ function renderArchGraph(arch) {
     const mx = ev.clientX - rect.left;
     const my = ev.clientY - rect.top;
     if (sim.dragging && downPos) {
+      if (sim.dim === "3d") {
+        const flip = Boolean(ev.metaKey || cmdDown);
+        if (flip) cmdDragUsed = true;
+        const modeNow = effective3dMode(flip);
+        if (modeNow !== downPos.mode) {
+          // Seamlessly re-anchor if ⌘ is pressed or released mid-drag so camera never jumps.
+          downPos = {
+            x: ev.clientX, y: ev.clientY,
+            panX: sim.targetPanX, panY: sim.targetPanY,
+            rotX: sim.targetRotX, rotY: sim.targetRotY,
+            mode: modeNow,
+          };
+        }
+      }
       const dx = ev.clientX - downPos.x;
       const dy = ev.clientY - downPos.y;
       if (Math.hypot(dx, dy) > 3) moved = true;
@@ -4913,7 +4946,7 @@ function renderArchGraph(arch) {
         sim.dragNode.x = (mx - (W / 2 + sim.panX)) / sim.zoom;
         sim.dragNode.y = (my - (H / 2 + sim.panY)) / sim.zoom;
         sim.reheat(0.16);
-      } else if (sim.dim === "3d") {
+      } else if (sim.dim === "3d" && downPos.mode === "rotate") {
         sim.targetRotY = downPos.rotY + dx * 0.0055;
         sim.targetRotX = Math.max(-1.45, Math.min(1.45, downPos.rotX + dy * 0.0055));
       } else {
@@ -4989,14 +5022,12 @@ function renderArchGraph(arch) {
     const prevZ = sim.targetZoom;
     const nextZ = Math.max(0.38, Math.min(28, prevZ * Math.exp(-dy * speed)));
     if (Math.abs(nextZ - prevZ) < 0.0005) return;
-    if (sim.dim === "2d") {
-      const rect = canvas.getBoundingClientRect();
-      const mx = ev.clientX - rect.left - (canvas.clientWidth || 540) / 2;
-      const my = ev.clientY - rect.top - (canvas.clientHeight || 410) / 2;
-      const ratio = nextZ / prevZ;
-      sim.targetPanX = mx - (mx - sim.targetPanX) * ratio;
-      sim.targetPanY = my - (my - sim.targetPanY) * ratio;
-    }
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left - (canvas.clientWidth || 540) / 2;
+    const my = ev.clientY - rect.top - (canvas.clientHeight || 410) / 2;
+    const ratio = nextZ / prevZ;
+    sim.targetPanX = mx - (mx - sim.targetPanX) * ratio;
+    sim.targetPanY = my - (my - sim.targetPanY) * ratio;
     sim.targetZoom = nextZ;
     sim.wake();
   };
@@ -6075,7 +6106,58 @@ for (const button of document.querySelectorAll("nav button")) {
 }
 const search = document.getElementById("search");
 search.oninput = () => { ui.query = search.value.trim().toLowerCase(); render(); };
+let cmdDown = false;
+let cmdDownAt = 0;
+let cmdChord = false;
+let cmdDragUsed = false;
+
+function effective3dMode(flip = cmdDown) {
+  return flip ? (ui.arch3dMode === "rotate" ? "drag" : "rotate") : ui.arch3dMode;
+}
+
+function sync3dModeUi() {
+  const active = effective3dMode();
+  for (const btn of document.querySelectorAll("[data-arch3d-mode]")) {
+    btn.classList.toggle("on", btn.dataset.arch3dMode === active);
+  }
+  if (archSim?.canvas && ui.archDim === "3d") {
+    archSim.canvas.classList.toggle("pan-mode", active === "drag");
+  }
+}
+
+document.addEventListener("keyup", (event) => {
+  if (event.key !== "Meta") return;
+  const wasCleanTap = cmdDown && !cmdChord && !cmdDragUsed && (Date.now() - cmdDownAt < 380);
+  cmdDown = false;
+  cmdChord = false;
+  cmdDragUsed = false;
+  if (wasCleanTap && ui.tab === "arch" && ui.archSub === "graph" && ui.archDim === "3d"
+    && !document.activeElement?.matches("input, select, textarea")) {
+    ui.arch3dMode = ui.arch3dMode === "rotate" ? "drag" : "rotate";
+  }
+  sync3dModeUi();
+});
+
+window.addEventListener("blur", () => {
+  if (!cmdDown) return;
+  cmdDown = false;
+  cmdChord = false;
+  cmdDragUsed = false;
+  sync3dModeUi();
+});
+
 document.onkeydown = (event) => {
+  if (event.key === "Meta") {
+    if (!cmdDown) {
+      cmdDown = true;
+      cmdDownAt = Date.now();
+      cmdChord = false;
+      cmdDragUsed = false;
+      sync3dModeUi();
+    }
+    return;
+  }
+  if (cmdDown || event.metaKey) cmdChord = true;
   if (event.key === "Escape" && ui.menuOpen) { closeRepoMenu(); return; }
   if (event.key === "Escape" && !document.getElementById("lightbox").hidden) { closeLightbox(); return; }
   if (document.activeElement?.matches("input, select") || event.metaKey || event.ctrlKey || event.altKey) return;
