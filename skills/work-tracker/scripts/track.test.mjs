@@ -515,10 +515,16 @@ test("hub dispatches Arch fix, Discuss, and task steer directly to T3 CLI exact-
 import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args }) + "\\n");
-if (args[0] === "thread" && args[1] === "start") {
-  console.log(JSON.stringify({ threadId: "t3-started-1", link: "https://app.t3.codes/threads/t3-started-1" }));
+if (args[0] === "thread" && args[1] === "list") {
+  console.log(JSON.stringify([{ threadId: "t3-prev", providerInstanceId: "antigravity", model: "gemini-4-neon", link: "https://app.t3.codes/threads/env1/t3-prev" }]));
+} else if (args[0] === "thread" && args[1] === "start") {
+  if (!args.includes("--provider") || !args.includes("--model")) {
+    console.error("Pass modelSelection: the project has no default model.");
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ threadId: "t3-started-1", projectId: "p1" }));
 } else if (args[0] === "thread" && args[1] === "send") {
-  console.log(JSON.stringify({ threadId: args[3] || "t3-sent", link: "https://app.t3.codes/threads/t3-sent" }));
+  console.log(JSON.stringify({ threadId: args[3] || "t3-sent" }));
 } else {
   process.exit(1);
 }
@@ -550,7 +556,7 @@ if (args[0] === "thread" && args[1] === "start") {
     assert.equal(r1.ok, true);
     assert.equal(r1.dispatched?.mode, "started");
     assert.equal(r1.dispatched?.threadId, "t3-started-1");
-    assert.equal(r1.dispatched?.link, "https://app.t3.codes/threads/t3-started-1");
+    assert.equal(r1.dispatched?.link, "https://app.t3.codes/threads/env1/t3-started-1");
     assert.deepEqual(drain(reg.tracker, { all: true, env: dispEnv }), [], "dispatched action must already be acked");
 
     // 2. Rapid duplicate click within 5s is deduplicated (does not spawn a second thread).
@@ -566,11 +572,15 @@ if (args[0] === "thread" && args[1] === "start") {
     assert.equal(r4.dispatched, null);
 
     const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.equal(calls.length, 2, "expected exactly 2 T3 CLI calls (1 start + 1 send, deduped repeat, skipped arch-wish)");
-    assert.equal(calls[0].args[1], "start");
-    assert.match(calls[0].args.at(-1), /Target: src\/core/);
-    assert.equal(calls[1].args[1], "send");
-    assert.equal(calls[1].args[3], "t3-existing");
+    const actionCalls = calls.filter((c) => c.args[1] !== "list");
+    assert.equal(actionCalls.length, 2, "expected exactly 2 T3 action calls (1 start + 1 send, deduped repeat, skipped arch-wish)");
+    assert.equal(actionCalls[0].args[1], "start");
+    assert.ok(actionCalls[0].args.includes("--provider") && actionCalls[0].args.includes("antigravity"));
+    assert.ok(actionCalls[0].args.includes("--model") && actionCalls[0].args.includes("gemini-4-neon"));
+    assert.match(actionCalls[0].args.at(-1), /Target: src\/core/);
+    assert.equal(actionCalls[1].args[1], "send");
+    assert.equal(actionCalls[1].args[3], "t3-existing");
+    assert.equal(fs.existsSync(path.join(stateRoot, "dispatch.log")), true, "dispatch log should be written");
   } finally {
     await stopHub(dispEnv).catch(() => {});
   }
