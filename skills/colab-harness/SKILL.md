@@ -57,6 +57,7 @@ them. Each task below has one recipe; read only the one you need.
 ## Hard rules for an agent
 
 Each worker is its own CLI session; run several by starting several (`start` picks a free name).
+Use only workers you started, under your own `--session`; another agent's free-looking worker may hold its job.
 Read a worker's progress from the registry (`workers`), never from a copied tunnel URL.
 For unattended Drive logs, a configured `RCLONE_CONFIG` secret can replace mount consent.
 Let VM code consume it without displaying its value; verify a private write/read round trip.
