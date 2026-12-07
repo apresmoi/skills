@@ -516,7 +516,10 @@ import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args }) + "\\n");
 if (args[0] === "thread" && args[1] === "list") {
-  console.log(JSON.stringify([{ threadId: "t3-prev", providerInstanceId: "antigravity", model: "gemini-4-neon", link: "https://app.t3.codes/threads/env1/t3-prev" }]));
+  console.log(JSON.stringify([
+    { threadId: "t3-active", title: "Main Working Thread", status: "running", settled: false, providerInstanceId: "antigravity", model: "gemini-4-neon", link: "https://app.t3.codes/threads/env1/t3-active" },
+    { threadId: "t3-older", title: "Older Thread", status: "completed", settled: false, providerInstanceId: "antigravity", model: "gemini-4-neon", link: "https://app.t3.codes/threads/env1/t3-older" },
+  ]));
 } else if (args[0] === "thread" && args[1] === "start") {
   if (!args.includes("--provider") || !args.includes("--model")) {
     console.error("Pass modelSelection: the project has no default model.");
@@ -551,15 +554,16 @@ if (args[0] === "thread" && args[1] === "list") {
       body: JSON.stringify(payload),
     }).then((r) => r.json());
 
-    // 1. Clicking Arch fix launches a new T3 thread and acks the action exact-once.
+    // 1. Clicking Arch fix routes to the project's existing active T3 thread (NO unwanted new thread!) and acks exact-once.
     const r1 = await post({ action: { type: "arch", mode: "fix", target: "src/core", text: "break cycle" } });
     assert.equal(r1.ok, true);
-    assert.equal(r1.dispatched?.mode, "started");
-    assert.equal(r1.dispatched?.threadId, "t3-started-1");
-    assert.equal(r1.dispatched?.link, "https://app.t3.codes/threads/env1/t3-started-1");
+    assert.equal(r1.dispatched?.mode, "sent");
+    assert.equal(r1.dispatched?.threadId, "t3-active");
+    assert.equal(r1.dispatched?.title, "Main Working Thread");
+    assert.equal(r1.dispatched?.link, "https://app.t3.codes/threads/env1/t3-active");
     assert.deepEqual(drain(reg.tracker, { all: true, env: dispEnv }), [], "dispatched action must already be acked");
 
-    // 2. Rapid duplicate click within 5s is deduplicated (does not spawn a second thread).
+    // 2. Rapid duplicate click within 5s is deduplicated (does not send twice).
     const r2 = await post({ action: { type: "arch", mode: "fix", target: "src/core", text: "break cycle" } });
     assert.equal(r2.deduped, true);
 
@@ -567,19 +571,34 @@ if (args[0] === "thread" && args[1] === "list") {
     const r3 = await post({ action: { type: "nudge", id: "t1", text: "check edge case" } });
     assert.equal(r3.dispatched?.mode, "sent");
 
-    // 4. Saving to Wishlist does NOT launch a T3 thread.
-    const r4 = await post({ action: { type: "arch-wish", target: "src/core", title: "Split core", text: "later" } });
-    assert.equal(r4.dispatched, null);
+    // 4. Explicitly asking for a new thread (`targetThread: "__new__"`) calls `t3 thread start` with auto-picked model.
+    const r4 = await post({ targetThread: "__new__", action: { type: "arch", mode: "discuss", target: "src/ui", text: "review layout" } });
+    assert.equal(r4.dispatched?.mode, "started");
+    assert.equal(r4.dispatched?.threadId, "t3-started-1");
+    assert.equal(r4.dispatched?.link, "https://app.t3.codes/threads/env1/t3-started-1");
+
+    // 5. Saving to Wishlist does NOT launch or message a T3 thread.
+    const r5 = await post({ action: { type: "arch-wish", target: "src/core", title: "Split core", text: "later" } });
+    assert.equal(r5.dispatched, null);
+
+    // 6. GET /api/repo/:slug/threads lists active threads cleanly for the UI target picker.
+    const tList = await (await fetch(`http://127.0.0.1:${hub.port}/api/repo/${encodeURIComponent(reg.slug)}/threads`, {
+      headers: { "X-Tracker-Token": hub.token },
+    })).json();
+    assert.equal(tList.threads.length, 2);
+    assert.equal(tList.active.threadId, "t3-active");
 
     const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const actionCalls = calls.filter((c) => c.args[1] !== "list");
-    assert.equal(actionCalls.length, 2, "expected exactly 2 T3 action calls (1 start + 1 send, deduped repeat, skipped arch-wish)");
-    assert.equal(actionCalls[0].args[1], "start");
-    assert.ok(actionCalls[0].args.includes("--provider") && actionCalls[0].args.includes("antigravity"));
-    assert.ok(actionCalls[0].args.includes("--model") && actionCalls[0].args.includes("gemini-4-neon"));
+    assert.equal(actionCalls.length, 3, "expected 3 T3 action calls (2 sends + 1 explicit start, deduped repeat, skipped arch-wish)");
+    assert.equal(actionCalls[0].args[1], "send");
+    assert.equal(actionCalls[0].args[3], "t3-active");
     assert.match(actionCalls[0].args.at(-1), /Target: src\/core/);
     assert.equal(actionCalls[1].args[1], "send");
     assert.equal(actionCalls[1].args[3], "t3-existing");
+    assert.equal(actionCalls[2].args[1], "start");
+    assert.ok(actionCalls[2].args.includes("--provider") && actionCalls[2].args.includes("antigravity"));
+    assert.ok(actionCalls[2].args.includes("--model") && actionCalls[2].args.includes("gemini-4-neon"));
     assert.equal(fs.existsSync(path.join(stateRoot, "dispatch.log")), true, "dispatch log should be written");
   } finally {
     await stopHub(dispEnv).catch(() => {});

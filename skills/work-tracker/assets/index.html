@@ -971,6 +971,18 @@
     white-space: nowrap;
   }
   .chips .spent:hover { color: var(--ink); }
+  .thread-target {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--mute);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 1px 6px;
+    max-width: 195px;
+    cursor: pointer;
+  }
+  .thread-target:hover { color: var(--ink); border-color: var(--border-strong); }
 
   /* Waiting on you card */
   .ask {
@@ -2073,7 +2085,7 @@ const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
 const ui = {
   viewMode: "repo", tab: "tree", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
-  said: "", toast: "", toastLink: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
+  said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
   archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", archEdges: "all", archSpin: false,
@@ -2092,6 +2104,8 @@ let hubConfig = window.TRACKER_HUB || null;
 let hubConnected = false;
 let activeSlug = new URLSearchParams(location.search).get("repo") || null;
 let repoList = [];
+let repoThreads = [];
+let repoActiveThread = null;
 let sse = null;
 let sseTarget = "";
 let reconnectTimer = 0;
@@ -2589,7 +2603,7 @@ async function postHubAction(payload) {
     const response = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/action`), {
       method: "POST",
       headers: { "Content-Type": "application/json", ...hubHeaders() },
-      body: JSON.stringify({ token: hubConfig.token, ...payload }),
+      body: JSON.stringify({ token: hubConfig.token, ...(ui.targetThread ? { targetThread: ui.targetThread } : {}), ...payload }),
       signal: AbortSignal.timeout(10000),
     });
     const body = await response.json().catch(() => ({}));
@@ -2618,12 +2632,13 @@ async function sendAction(action, label) {
   if (!result.ok) return showToast(`Action refused (${result.error}).`);
   ui.nudgeId = null;
   const disp = result.body?.dispatched;
+  const who = disp?.title ? `"${clip(disp.title, 34)}"` : "agent thread";
   if (result.body?.deduped) {
-    showToast(`Already triggered: ${label}`, disp?.link || "");
-  } else if (disp?.mode === "started") {
-    showToast(`▶ Started T3 agent thread: ${label}`, disp.link || "");
+    showToast(`Already sent to ${who}: ${label}`, disp?.link || "");
   } else if (disp?.mode === "sent") {
-    showToast(`▶ Sent to agent thread: ${label}`, disp.link || "");
+    showToast(`▶ Sent to ${who}: ${label}`, disp.link || "");
+  } else if (disp?.mode === "started") {
+    showToast(`▶ Started new thread ${who}: ${label}`, disp.link || "");
   } else if (!triggersAgent) {
     showToast(`Saved: ${label}`);
   } else {
@@ -5080,6 +5095,27 @@ function render() {
   costBtn.title = `${count(freshTok(sessions))} from sessions, ${count(reported)} reported by tasks`;
   costBtn.onclick = () => { ui.tab = "spending"; render(); };
   chips.append(costBtn);
+  if (hubConnected && repoThreads.length) {
+    const sel = el("select", "thread-target");
+    sel.title = "Choose which T3 thread receives clicks from this page";
+    const autoTitle = repoActiveThread ? clip(repoActiveThread.title, 22) : "current";
+    const opts = [
+      { value: "", label: `→ Auto (${autoTitle})` },
+      ...repoThreads.slice(0, 6).map((t) => ({
+        value: t.threadId,
+        label: `→ ${["running", "starting", "queued", "waiting"].includes(t.status) ? "● " : ""}${clip(t.title, 26)}`,
+      })),
+      { value: "__new__", label: "→ + New thread" },
+    ];
+    for (const o of opts) {
+      const opt = el("option", "", o.label);
+      opt.value = o.value;
+      sel.append(opt);
+    }
+    sel.value = opts.some((o) => o.value === ui.targetThread) ? ui.targetThread : "";
+    sel.onchange = () => { ui.targetThread = sel.value; };
+    chips.append(sel);
+  }
 
   summaryEl.replaceChildren(...[
     el("div", "progress-row",
@@ -5381,6 +5417,21 @@ async function fetchRepoList() {
   }
 }
 
+async function fetchRepoThreads() {
+  if (!hubConnected || !hubConfig || !activeSlug) return;
+  try {
+    const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}/threads`), {
+      headers: hubHeaders(),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return;
+    const body = await res.json();
+    repoThreads = Array.isArray(body.threads) ? body.threads : [];
+    repoActiveThread = body.active || null;
+    safeRender();
+  } catch {}
+}
+
 async function fetchActiveRepo() {
   if (!hubConfig || !activeSlug) return false;
   try {
@@ -5393,6 +5444,7 @@ async function fetchActiveRepo() {
     hubConnected = true;
     setData(snap);
     safeRender();
+    fetchRepoThreads();
     return true;
   } catch {
     return false;
@@ -5480,6 +5532,10 @@ async function selectRepo(slug, { push = true, scope = "" } = {}) {
   ui.at = null;
   ui.said = "";
   ui.toast = "";
+  ui.toastLink = "";
+  ui.targetThread = "";
+  repoThreads = [];
+  repoActiveThread = null;
   if (push && location.protocol.startsWith("http")) {
     const nextUrl = new URL(location.href);
     nextUrl.searchParams.set("repo", slug);
