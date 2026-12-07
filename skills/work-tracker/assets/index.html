@@ -3453,9 +3453,10 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
       }
     }
 
-    // Place columns left-to-right with generous breathing space so every cluster and river of links reads cleanly!
+    // Place columns left-to-right with generous breathing space!
+    // In 2D: vertical stack per column. In 3D: use BOTH Y and Z (full YZ plane ring per layer stratum) to separate clusters cleanly!
     const colWidths = cols.map((col) => Math.max(40, ...col.map((c) => (clusterRadii.get(c) || 24) * 2)));
-    const gapX = 104;
+    const gapX = dim === "3d" ? 118 : 104;
     const totalW = colWidths.reduce((s, w) => s + w, 0) + Math.max(0, cols.length - 1) * gapX;
     let curX = -totalW / 2;
     let maxY = 44;
@@ -3464,26 +3465,71 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
     cols.forEach((col, r) => {
       const colW = colWidths[r];
       const cx = curX + colW / 2;
-      colMeta.push({ rank: r, x: cx, width: colW });
       curX += colW + gapX;
 
-      const gapY = 56;
-      const heights = col.map((c) => (clusterRadii.get(c) || 24) * 2);
-      const totalH = heights.reduce((s, h) => s + h, 0) + Math.max(0, col.length - 1) * gapY;
-      let curY = -totalH / 2;
-      col.forEach((cid, i) => {
-        const rad = clusterRadii.get(cid) || 24;
-        const cy = curY + rad;
-        curY += rad * 2 + gapY;
-        if (cy + rad > maxY) maxY = cy + rad;
-        const cKey = colorKeyOf(cid);
-        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
-        const z = dim === "3d" ? Math.sin(((i + 0.5) / Math.max(1, col.length)) * Math.PI) * 58 - 22 : 0;
-        anchors.set(cid, { x: cx, y: cy, z, idx, rank: r, isolated: false, radius: rad });
-      });
+      if (dim === "3d") {
+        let planeR = 0;
+        if (col.length === 1) {
+          const cid = col[0];
+          const rad = clusterRadii.get(cid) || 24;
+          const cKey = colorKeyOf(cid);
+          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
+          planeR = rad + 14;
+          if (rad > maxY) maxY = rad;
+          anchors.set(cid, { x: cx, y: 0, z: 0, idx, rank: r, isolated: false, radius: rad });
+        } else if (col.length === 2) {
+          const r0 = clusterRadii.get(col[0]) || 24;
+          const r1 = clusterRadii.get(col[1]) || 24;
+          const sep = Math.max(56, (r0 + r1) * 0.72 + 24);
+          planeR = sep * 1.12 + Math.max(r0, r1);
+          const flip = r % 2 === 0 ? 1 : -1;
+          col.forEach((cid, i) => {
+            const rad = clusterRadii.get(cid) || 24;
+            const sgn = i === 0 ? -1 : 1;
+            const cy = sgn * sep * 0.78;
+            const cz = sgn * flip * sep * 0.88;
+            if (Math.abs(cy) + rad > maxY) maxY = Math.abs(cy) + rad;
+            const cKey = colorKeyOf(cid);
+            const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
+            anchors.set(cid, { x: cx, y: cy, z: cz, idx, rank: r, isolated: false, radius: rad });
+          });
+        } else {
+          const perim = col.reduce((s, c) => s + (clusterRadii.get(c) || 24) * 2 + 46, 0);
+          const ringR = Math.max(82, perim / (Math.PI * 2));
+          const maxClusterR = Math.max(24, ...col.map((c) => clusterRadii.get(c) || 24));
+          planeR = ringR + maxClusterR;
+          const phase = (r % 2) * (Math.PI / col.length);
+          col.forEach((cid, i) => {
+            const rad = clusterRadii.get(cid) || 24;
+            const ang = (i / col.length) * Math.PI * 2 - Math.PI / 2 + phase;
+            const cy = Math.sin(ang) * ringR;
+            const cz = Math.cos(ang) * ringR;
+            if (Math.abs(cy) + rad > maxY) maxY = Math.abs(cy) + rad;
+            const cKey = colorKeyOf(cid);
+            const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
+            anchors.set(cid, { x: cx, y: cy, z: cz, idx, rank: r, isolated: false, radius: rad });
+          });
+        }
+        colMeta.push({ rank: r, x: cx, width: colW, planeR });
+      } else {
+        colMeta.push({ rank: r, x: cx, width: colW, planeR: 0 });
+        const gapY = 56;
+        const heights = col.map((c) => (clusterRadii.get(c) || 24) * 2);
+        const totalH = heights.reduce((s, h) => s + h, 0) + Math.max(0, col.length - 1) * gapY;
+        let curY = -totalH / 2;
+        col.forEach((cid, i) => {
+          const rad = clusterRadii.get(cid) || 24;
+          const cy = curY + rad;
+          curY += rad * 2 + gapY;
+          if (cy + rad > maxY) maxY = cy + rad;
+          const cKey = colorKeyOf(cid);
+          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : r;
+          anchors.set(cid, { x: cx, y: cy, z: 0, idx, rank: r, isolated: false, radius: rad });
+        });
+      }
     });
 
-    // Place 0-link isolated clusters quietly in a neat horizontal dock along the bottom, completely out of the dependency flow!
+    // Place 0-link isolated clusters quietly along the bottom (horizontal shelf in 2D, XZ floor ring in 3D).
     let shelfDividerY = null;
     if (isolated.length) {
       const gapIso = 34;
@@ -3491,15 +3537,26 @@ function layoutSugiyamaClusters(clusterIds, directedEdges, clusterRadii, connect
       const maxIsoR = Math.max(18, ...isolated.map((c) => clusterRadii.get(c) || 18));
       shelfDividerY = maxY + 32;
       const shelfY = shelfDividerY + maxIsoR + 30;
-      let ix = -isoW / 2;
-      isolated.forEach((cid, i) => {
-        const rad = clusterRadii.get(cid) || 18;
-        const cx = ix + rad;
-        ix += rad * 2 + gapIso;
-        const cKey = colorKeyOf(cid);
-        const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
-        anchors.set(cid, { x: cx, y: shelfY, z: dim === "3d" ? -60 : 0, idx, rank: -1, isolated: true, radius: rad });
-      });
+      if (dim === "3d") {
+        const floorR = Math.max(85, isoW / (Math.PI * 2));
+        isolated.forEach((cid, i) => {
+          const rad = clusterRadii.get(cid) || 18;
+          const ang = (i / Math.max(1, isolated.length)) * Math.PI * 2;
+          const cKey = colorKeyOf(cid);
+          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
+          anchors.set(cid, { x: Math.cos(ang) * floorR, y: shelfY, z: Math.sin(ang) * floorR * 0.72, idx, rank: -1, isolated: true, radius: rad });
+        });
+      } else {
+        let ix = -isoW / 2;
+        isolated.forEach((cid, i) => {
+          const rad = clusterRadii.get(cid) || 18;
+          const cx = ix + rad;
+          ix += rad * 2 + gapIso;
+          const cKey = colorKeyOf(cid);
+          const idx = clusterColorMap?.has(cKey) ? clusterColorMap.get(cKey) : (connected.length + i);
+          anchors.set(cid, { x: cx, y: shelfY, z: 0, idx, rank: -1, isolated: true, radius: rad });
+        });
+      }
     }
     return { anchors, maxRank, isLayered: true, colMeta, shelfDividerY };
   }
@@ -3621,7 +3678,9 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
   const pad = normalizeUnit ? (dim === "3d" ? 0.068 : 0.048) : 6.5;
   const span = normalizeUnit ? 0.68 : Math.max(24, Math.sqrt(k) * (avgR * 2.4 + pad));
 
-  // 3. Structured initial placement by (local topological X, sub-group band Y) - ZERO random filename hash scatter!
+  // 3. Structured initial placement:
+  //    In 2D: (local topological X, sub-group band Y).
+  //    In 3D: (local topological X, sub-group cylindrical ring in Y + Z) so every sub-folder separates cleanly across all 3 axes!
   const totalActive = Math.max(1, bandMeta.reduce((s, b) => s + b.list.length, 0));
   const ySpan = isolatedItems.length && bandMeta.length ? span * 1.15 : span * 1.38;
   const yTop = isolatedItems.length && bandMeta.length ? -span * 0.72 : -ySpan / 2;
@@ -3630,8 +3689,13 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
   const bandIdOf = new Map();
   bandMeta.forEach((b, bIdx) => {
     const share = (b.list.length / totalActive) * ySpan;
-    const bandY = yCursor + share / 2;
+    const bandY2d = yCursor + share / 2;
     yCursor += share;
+
+    const ring3d = bandMeta.length <= 1 ? 0 : span * 0.56;
+    const bandAng = (bIdx / Math.max(1, bandMeta.length)) * Math.PI * 2 - Math.PI / 2;
+    const bandY = dim === "3d" ? Math.sin(bandAng) * ring3d : bandY2d;
+    const bandZ = dim === "3d" ? Math.cos(bandAng) * ring3d : 0;
 
     // Sort members inside band by localRank (left -> right) then external X pull.
     const sorted = [...b.list].sort((a, c) => {
@@ -3655,10 +3719,17 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
       const normX = maxLocalRank > 0
         ? ((r / maxLocalRank) * 2 - 1) * 0.72
         : (ext ? ext.dx * 0.55 : (((sorted.indexOf(m) + 0.5) / sorted.length) * 2 - 1) * 0.65);
-      const subRowY = colList.length > 1 ? (((colIdx + 0.5) / colList.length) - 0.5) * Math.min(share * 0.8, (avgR * 2 + pad) * colList.length * 0.8) : 0;
       m.ox = normX * span;
-      m.oy = bandY + subRowY;
-      m.oz = dim === "3d" ? ((((bIdx * 7 + colIdx) % 5) / 4) - 0.5) * span * 0.75 : 0;
+      if (dim === "3d") {
+        const subR = colList.length <= 1 ? 0 : Math.min(span * 0.34, (avgR * 2 + pad) * Math.sqrt(colList.length) * 0.55);
+        const subAng = (colIdx / Math.max(1, colList.length)) * Math.PI * 2 + bIdx * 0.7;
+        m.oy = bandY + Math.sin(subAng) * subR;
+        m.oz = bandZ + Math.cos(subAng) * subR;
+      } else {
+        const subRowY = colList.length > 1 ? (((colIdx + 0.5) / colList.length) - 0.5) * Math.min(share * 0.8, (avgR * 2 + pad) * colList.length * 0.8) : 0;
+        m.oy = bandY + subRowY;
+        m.oz = 0;
+      }
       m.targetColX = maxLocalRank > 0 ? normX * span : null;
       m.vx = 0; m.vy = 0; m.vz = 0;
     }
@@ -3696,13 +3767,13 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
     const springK = stageA ? 0.28 : 0.16;
     const collideK = stageA ? 0.22 : 0.50;
 
-    // Sub-group centroids keep sibling files tightly together.
+    // Sub-group centroids keep sibling files tightly together across all active axes (2D or 3D).
     const bandSum = new Map();
     for (const it of rawItems) {
       const b = bandIdOf.get(it.id);
       if (b == null || b < 0) continue;
-      const cur = bandSum.get(b) || { x: 0, y: 0, n: 0 };
-      cur.x += it.ox; cur.y += it.oy; cur.n += 1;
+      const cur = bandSum.get(b) || { x: 0, y: 0, z: 0, n: 0 };
+      cur.x += it.ox; cur.y += it.oy; cur.z += it.oz; cur.n += 1;
       bandSum.set(b, cur);
     }
 
@@ -3713,19 +3784,21 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
       if (it.targetColX != null) {
         it.vx += (it.targetColX - it.ox) * (stageA ? 0.08 : 0.045) * cooling;
       }
-      // Sub-folder / component cohesion pull.
+      // Sub-folder / component cohesion pull (in full 3D when dim === "3d").
       if (b != null && b >= 0) {
         const bs = bandSum.get(b);
         if (bs && bs.n > 1) {
           it.vx += (bs.x / bs.n - it.ox) * 0.045 * cooling;
           it.vy += (bs.y / bs.n - it.oy) * 0.065 * cooling;
+          if (dim === "3d") it.vz += (bs.z / bs.n - it.oz) * 0.065 * cooling;
         }
       }
-      // Boundary-portal bias gently pulls files with external links toward the rim facing their neighbor layer.
+      // Boundary-portal bias gently pulls files with external links toward the 2D/3D face pointing at their neighbor layer.
       if (ext) {
         const portalScale = span * 0.72;
         it.vx += (ext.dx * portalScale - it.ox) * 0.048 * cooling;
         it.vy += (ext.dy * portalScale - it.oy) * 0.048 * cooling;
+        if (dim === "3d" && ext.dz != null) it.vz += (ext.dz * portalScale - it.oz) * 0.048 * cooling;
       } else if (b === -1 && bandMeta.length) {
         // Keep isolated files tucked quietly near the bottom rim.
         it.vy += (span * 0.78 - it.oy) * 0.04 * cooling;
@@ -3733,7 +3806,7 @@ function layoutNodesInDisk(rawItems, internalEdgePairs, extPulls, dim, normalize
       // Gentle centering so ball stays compact.
       it.vx -= it.ox * 0.018 * cooling;
       it.vy -= it.oy * 0.018 * cooling;
-      if (dim === "3d") it.vz -= it.oz * 0.03 * cooling;
+      if (dim === "3d") it.vz -= it.oz * 0.018 * cooling;
     }
 
     // Strong internal dependency springs pull directly connected files right beside each other!
@@ -3887,7 +3960,7 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
   // First Sugiyama pass gives clean directional column anchors so we know each cluster's neighbor directions!
   const pass1 = layoutSugiyamaClusters(rawClusterIds, directedClusterEdges, estClusterRadii, connectedClusters, dim, clusterColorMap, colorKeyOf);
 
-  // Compute boundary-portal direction for nodes with cross-cluster edges using Sugiyama neighbor directions.
+  // Compute boundary-portal direction (full 3D when dim === "3d") for nodes with cross-cluster edges.
   const portalTarget = new Map();
   for (const e of edges) {
     const ca = nodeToAnchor.get(e.from), cb = nodeToAnchor.get(e.to);
@@ -3895,19 +3968,19 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
     const aa = pass1.anchors.get(ca), ab = pass1.anchors.get(cb);
     if (!aa || !ab) continue;
     const w = Math.min(4, 1 + Math.log2(e.count || 1));
-    const addPortal = (nid, dx, dy) => {
-      const d = Math.hypot(dx, dy) || 1;
-      const p = portalTarget.get(nid) || { dx: 0, dy: 0, w: 0 };
-      p.dx += (dx / d) * w; p.dy += (dy / d) * w; p.w += w;
+    const addPortal = (nid, dx, dy, dz) => {
+      const d = Math.hypot(dx, dy, dz) || 1;
+      const p = portalTarget.get(nid) || { dx: 0, dy: 0, dz: 0, w: 0 };
+      p.dx += (dx / d) * w; p.dy += (dy / d) * w; p.dz += (dz / d) * w; p.w += w;
       portalTarget.set(nid, p);
     };
-    addPortal(e.from, ab.x - aa.x, ab.y - aa.y);
-    addPortal(e.to, aa.x - ab.x, aa.y - ab.y);
+    addPortal(e.from, ab.x - aa.x, ab.y - aa.y, (ab.z || 0) - (aa.z || 0));
+    addPortal(e.to, aa.x - ab.x, aa.y - ab.y, (aa.z || 0) - (ab.z || 0));
   }
   const unitPortals = new Map();
   for (const [nid, p] of portalTarget) {
-    const d = Math.hypot(p.dx, p.dy) || 1;
-    unitPortals.set(nid, { dx: p.dx / d, dy: p.dy / d });
+    const d = Math.hypot(p.dx, p.dy, p.dz) || 1;
+    unitPortals.set(nid, { dx: p.dx / d, dy: p.dy / d, dz: p.dz / d });
   }
 
   // Run our DEDICATED INSIDE-BALL FORCE GRAPH for every multi-node cluster to get exact local coordinates & exact bubble radius!
@@ -4122,14 +4195,14 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
       const nextZ = Math.max(1.5, Math.min(28, wantSr / Math.max(2.5, worldR)));
       sim.targetZoom = nextZ;
       if (dim === "3d") {
-        const focal = 520;
+        const focal = 820;
         const cosY = Math.cos(sim.targetRotY), sinY = Math.sin(sim.targetRotY);
         const cosX = Math.cos(sim.targetRotX), sinX = Math.sin(sim.targetRotX);
         const x1 = worldX * cosY - worldZ * sinY;
         const z1 = worldX * sinY + worldZ * cosY;
         const y2 = worldY * cosX - z1 * sinX;
         const z2 = worldY * sinX + z1 * cosX;
-        const persp = focal / Math.max(120, focal + z2);
+        const persp = focal / Math.max(160, focal + z2);
         sim.targetPanX = -x1 * persp * nextZ;
         sim.targetPanY = 10 - y2 * persp * nextZ;
       } else {
@@ -4148,12 +4221,27 @@ function createArchSimulation(arch, nodes, edges, dim, clusterColorMap) {
       const centerOffsetY = (safeTop - safeBottom) / 2;
       let nextZoom = 1, nextPanX = 0, nextPanY = centerOffsetY;
       if (dim === "3d") {
-        let maxR = 1;
+        const focal = 820;
+        const cosY = Math.cos(sim.targetRotY), sinY = Math.sin(sim.targetRotY);
+        const cosX = Math.cos(sim.targetRotX), sinX = Math.sin(sim.targetRotX);
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         for (const n of simNodes) {
-          const d = Math.hypot(n.x, n.y, n.z) + n.r + 24;
-          if (d > maxR) maxR = d;
+          const x1 = n.x * cosY - n.z * sinY;
+          const z1 = n.x * sinY + n.z * cosY;
+          const y2 = n.y * cosX - z1 * sinX;
+          const z2 = n.y * sinX + z1 * cosX;
+          const persp = focal / Math.max(160, focal + z2);
+          const px = x1 * persp, py = y2 * persp, pad = (n.r + 32) * persp;
+          if (px - pad < minX) minX = px - pad;
+          if (px + pad > maxX) maxX = px + pad;
+          if (py - pad < minY) minY = py - pad;
+          if (py + pad > maxY) maxY = py + pad;
         }
-        nextZoom = Math.max(0.4, Math.min(1.45, (Math.min(availW, availH) * 0.48) / maxR));
+        const spanX = Math.max(80, maxX - minX);
+        const spanY = Math.max(80, maxY - minY);
+        nextZoom = Math.max(0.35, Math.min(1.45, Math.min(availW / spanX, availH / spanY)));
+        nextPanX = -((minX + maxX) / 2) * nextZoom;
+        nextPanY = centerOffsetY - ((minY + maxY) / 2) * nextZoom;
       } else {
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
         for (const n of simNodes) {
@@ -4331,9 +4419,54 @@ function renderArchGraph(arch) {
 
     const cx = W / 2 + sim.panX;
     const cy = H / 2 + sim.panY;
-    const focal = 520;
+    const focal = 820;
     const cosY = Math.cos(sim.rotY), sinY = Math.sin(sim.rotY);
     const cosX = Math.cos(sim.rotX), sinX = Math.sin(sim.rotX);
+
+    // Subtle 3D perspective layer strata rings (YZ planes receding along X) so all 3 degrees of freedom read clearly as you orbit!
+    const proj3d = (wx, wy, wz) => {
+      const x1 = wx * cosY - wz * sinY;
+      const z1 = wx * sinY + wz * cosY;
+      const y2 = wy * cosX - z1 * sinX;
+      const z2 = wy * sinX + z1 * cosX;
+      const persp = focal / Math.max(160, focal + z2);
+      return { x: cx + x1 * persp * sim.zoom, y: cy + y2 * persp * sim.zoom, z: z2, persp };
+    };
+    if (sim.isLayered && sim.dim === "3d" && sim.colMeta?.length >= 2 && sim.zoom <= 2.4) {
+      const laneFade = Math.max(0, Math.min(1, (2.4 - sim.zoom) / 0.8));
+      const bodyF = getComputedStyle(document.body).fontFamily;
+      ctx.save();
+      const segs = 28;
+      for (let i = 0; i < sim.colMeta.length; i++) {
+        const cm = sim.colMeta[i];
+        const ringR = Math.max(54, (cm.planeR || 54) + 12);
+        ctx.beginPath();
+        for (let s = 0; s <= segs; s++) {
+          const a = (s / segs) * Math.PI * 2;
+          const pt = proj3d(cm.x, Math.sin(a) * ringR, Math.cos(a) * ringR);
+          if (s === 0) ctx.moveTo(pt.x, pt.y);
+          else ctx.lineTo(pt.x, pt.y);
+        }
+        ctx.fillStyle = isLight ? "rgba(15,23,42,0.018)" : "rgba(255,255,255,0.018)";
+        ctx.globalAlpha = laneFade;
+        ctx.fill();
+        ctx.strokeStyle = isLight ? "rgba(15,23,42,0.11)" : "rgba(255,255,255,0.09)";
+        ctx.setLineDash([3, 4]);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const topPt = proj3d(cm.x, -ringR - 14, 0);
+        if (topPt.x > 20 && topPt.x < W - 20 && topPt.y > 42 && topPt.y < H - 24) {
+          const tag = i === 0 ? "L1 · ENTRY" : (i === sim.colMeta.length - 1 ? `L${i + 1} · CORE` : `L${i + 1}`);
+          ctx.font = `600 9px ${bodyF}`;
+          ctx.textAlign = "center";
+          ctx.fillStyle = muteCol;
+          ctx.globalAlpha = 0.56 * laneFade;
+          ctx.fillText(tag, topPt.x, topPt.y);
+        }
+      }
+      ctx.restore();
+    }
 
     // Subtle vertical Sugiyama layer lanes & clean Entry -> Core column markers in 2D layered mode!
     if (sim.isLayered && sim.dim === "2d" && sim.colMeta?.length >= 2 && sim.zoom <= 2.4) {
@@ -4404,7 +4537,7 @@ function renderArchGraph(arch) {
         const z1 = n.x * sinY + n.z * cosY;
         const y2 = n.y * cosX - z1 * sinX;
         const z2 = n.y * sinX + z1 * cosX;
-        const persp = focal / Math.max(120, focal + z2);
+        const persp = focal / Math.max(160, focal + z2);
         const sc = persp * sim.zoom;
         n.sx = cx + x1 * sc;
         n.sy = cy + y2 * sc;
@@ -4602,7 +4735,49 @@ function renderArchGraph(arch) {
       if (isWarn) ctx.setLineDash([4, 3]);
       ctx.beginPath();
 
-      if (useBundle && e.data.crossCluster && sim.isLayered) {
+      if (sim.dim === "3d" && e.data.crossCluster && sim.isLayered) {
+        // True 3D perspective curved ribbons flowing across YZ layer planes!
+        const rankA = sim.anchors.get(a.anchorKey)?.rank ?? 0;
+        const rankB = sim.anchors.get(b.anchorKey)?.rank ?? 0;
+        const wxA = a.x, wyA = a.y, wzA = a.z || 0;
+        const wxB = b.x, wyB = b.y, wzB = b.z || 0;
+        let p1, p2;
+        if (rankA < rankB) {
+          const lead = Math.max(36, Math.abs(wxB - wxA) * 0.44);
+          const spanCols = rankB - rankA;
+          const midY = (wyA + wyB) * 0.5, midZ = (wzA + wzB) * 0.5;
+          const radOut = Math.hypot(midY, midZ) || 1;
+          const skipPush = spanCols >= 2 ? Math.min(82, (spanCols - 1) * 28) : 0;
+          const pushY = (midY / radOut) * skipPush;
+          const pushZ = (midZ / radOut) * skipPush;
+          p1 = proj3d(wxA + lead, wyA + pushY, wzA + pushZ);
+          p2 = proj3d(wxB - lead, wyB + pushY, wzB + pushZ);
+        } else if (rankA > rankB) {
+          const lift = -Math.min(125, Math.abs(wxB - wxA) * 0.3 + 42);
+          p1 = proj3d(wxA * 0.7 + wxB * 0.3, Math.min(wyA, wyB) + lift, wzA * 0.7 + wzB * 0.3);
+          p2 = proj3d(wxA * 0.3 + wxB * 0.7, Math.min(wyA, wyB) + lift, wzA * 0.3 + wzB * 0.7);
+        } else {
+          const outY = (wyA + wyB) * 0.5, outZ = (wzA + wzB) * 0.5;
+          const od = Math.hypot(outY, outZ) || 1;
+          p1 = proj3d(wxA, wyA + (outY / od) * 26, wzA + (outZ / od) * 26);
+          p2 = proj3d(wxB, wyB + (outY / od) * 26, wzB + (outZ / od) * 26);
+        }
+        if (trimA > 0) {
+          const angA = Math.atan2(p1.y - a.sy, p1.x - a.sx);
+          sx0 = a.sx + Math.cos(angA) * trimA;
+          sy0 = a.sy + Math.sin(angA) * trimA;
+        }
+        if (trimB > 0) {
+          const angB = Math.atan2(p2.y - b.sy, p2.x - b.sx);
+          tx0 = b.sx + Math.cos(angB) * trimB;
+          ty0 = b.sy + Math.sin(angB) * trimB;
+        }
+        ctx.moveTo(sx0, sy0);
+        ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, tx0, ty0);
+        endAng = Math.atan2(ty0 - p2.y, tx0 - p2.x);
+        midX = 0.125 * sx0 + 0.375 * p1.x + 0.375 * p2.x + 0.125 * tx0;
+        midY = 0.125 * sy0 + 0.375 * p1.y + 0.375 * p2.y + 0.125 * ty0;
+      } else if (useBundle && e.data.crossCluster && sim.isLayered) {
         const ca = clusterCentroids.get(a.cluster) || { x: a.sx, y: a.sy };
         const cb = clusterCentroids.get(b.cluster) || { x: b.sx, y: b.sy };
         const rankA = sim.anchors.get(a.anchorKey)?.rank ?? 0;
