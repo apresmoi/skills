@@ -2627,7 +2627,8 @@ async function sendAction(action, label) {
   } else if (!triggersAgent) {
     showToast(`Saved: ${label}`);
   } else {
-    showToast(`Queued for next agent turn: ${label}`);
+    const why = result.body?.dispatchError ? ` (${result.body.dispatchError.split("\n")[0].slice(0, 90)})` : "";
+    showToast(`Queued for next agent turn: ${label}${why}`);
   }
   await fetchActiveRepo();
 }
