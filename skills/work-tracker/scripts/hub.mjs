@@ -25,8 +25,8 @@ import {
   serverFile,
   stateDir,
 } from "./store.mjs";
-import { projectArch, refreshArchActivity, scanRepoArch, scanWorktrees } from "./arch.mjs";
-import { collect, recentAgentActivity } from "./usage.mjs";
+import { Worker } from "node:worker_threads";
+import { projectArch, refreshArchActivity } from "./arch.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, "..");
@@ -38,6 +38,7 @@ const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 6
 const USAGE_TTL_MS = Math.max(1000, Number(process.env.WORK_TRACKER_USAGE_TTL_MS) || 15000);
 const ARCH_TTL_MS = Math.max(2000, Number(process.env.WORK_TRACKER_ARCH_TTL_MS) || 30000);
 const ARCH_LIVE_TTL_MS = 4000;
+const ARCH_MIN_MS = 10_000;
 const HEARTBEAT_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_TOUCHES_PER_THREAD = 150;
 const VERSION = hubVersion(SKILL_DIR);
@@ -153,18 +154,34 @@ function activeHeartbeats(slug) {
   return list.length ? list : null;
 }
 
-function loadUsage(entry) {
+function runWorker(file, workerData) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(file, import.meta.url), { workerData });
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", (code) => { if (code) reject(new Error(`${file} exited ${code}`)); });
+  });
+}
+
+// Token counts come from a worker, one at a time (they share one cache file). Callers get the last
+// count right away while a fresh one runs; only a project's very first count is waited for.
+let usageChain = Promise.resolve();
+async function loadUsage(entry) {
   if (!entry.cache.firstTs) return null;
-  const now = Date.now();
-  if (entry.usage && now - entry.usageAt < USAGE_TTL_MS) return entry.usage;
-  try {
-    const cacheFile = path.join(stateDir(), "usage-cache.json");
-    entry.usage = collect(entry.tracker, new Date(entry.cache.firstTs), undefined, { cacheFile, writeFile: false });
-    entry.usageAt = now;
-  } catch {
-    // Usage scanning is strictly best-effort and never blocks live updates.
+  if ((!entry.usage || Date.now() - entry.usageAt >= USAGE_TTL_MS) && !entry.usageJob) {
+    const job = usageChain.then(() => runWorker("./usage-worker.mjs", {
+      tracker: entry.tracker,
+      since: entry.cache.firstTs,
+      cacheFile: path.join(stateDir(), "usage-cache.json"),
+    }));
+    usageChain = job.catch(() => {});
+    entry.usageJob = job
+      .then((usage) => { entry.usage = usage; entry.usageAt = Date.now(); })
+      .catch(() => { entry.usageAt = Date.now(); })
+      .finally(() => { entry.usageJob = null; });
   }
-  return entry.usage;
+  if (!entry.usage && entry.usageJob) await entry.usageJob;
+  return entry.usage ?? null;
 }
 
 // Open worktrees against this project's limit, recounted at most once a minute.
@@ -177,37 +194,41 @@ function worktreeInfo(entry) {
   return { count: entry.worktreeCount, limit: entry.cache.worktreeLimit };
 }
 
-function mergeHeartbeats(entry, worktreePaths) {
-  const hookList = activeHeartbeats(entry.slug) || [];
-  let sessionList = [];
-  try {
-    sessionList = recentAgentActivity(entry.tracker, { windowMs: HEARTBEAT_TTL_MS, worktreePaths });
-  } catch {}
-  return [...hookList, ...sessionList];
+// Full scans run in a worker so a big repo never freezes the hub; callers get the last scan while a
+// fresh one runs. Agent heartbeats only mark the scan dirty, and rescans are at most one per ARCH_MIN_MS.
+function runArchWorker(entry, workingTasks) {
+  return runWorker("./arch-worker.mjs", {
+    tracker: entry.tracker, heartbeats: activeHeartbeats(entry.slug) || [], workingTasks, windowMs: HEARTBEAT_TTL_MS,
+  });
 }
 
-function loadArch(entry, { refresh = false } = {}) {
+async function loadArch(entry, { refresh = false } = {}) {
   const now = Date.now();
   entry.cache.sync();
   const workingTasks = [...entry.cache.tasks.values()]
     .filter((t) => t.kind !== "wish" && t.status === "working")
     .map((t) => ({ id: t.id, title: t.title, agent: t.agent || null, model: t.model || null, thread: t.thread || null, updatedAt: t.updatedAt || null }));
-  if (!refresh && entry.arch && now - entry.archAt < ARCH_TTL_MS) {
-    if (now - (entry.archLiveAt || 0) >= ARCH_LIVE_TTL_MS) {
-      const wtPaths = (entry.arch.worktrees || []).map((w) => w.path);
-      refreshArchActivity(entry.arch, { heartbeats: mergeHeartbeats(entry, wtPaths), workingTasks });
-      entry.archLiveAt = now;
-    }
-    return entry.arch;
+  const age = now - (entry.archAt || 0);
+  const due = !entry.arch || refresh || age >= ARCH_TTL_MS || (entry.archDirty && age >= ARCH_MIN_MS);
+  if (due && !entry.archJob) {
+    entry.archDirty = false;
+    entry.archJob = runArchWorker(entry, workingTasks)
+      .then(({ scan, sessions }) => {
+        entry.arch = scan;
+        entry.archSessions = sessions;
+        entry.archAt = entry.archLiveAt = Date.now();
+        entry.archError = null;
+      })
+      .catch((error) => { entry.archError = error.message; })
+      .finally(() => { entry.archJob = null; });
   }
-  const root = fs.realpathSync(path.dirname(entry.tracker));
-  const wtPaths = scanWorktrees(root).map((w) => w.path);
-  entry.arch = scanRepoArch(entry.tracker, {
-    heartbeats: mergeHeartbeats(entry, wtPaths),
-    workingTasks,
-  });
-  entry.archAt = now;
-  entry.archLiveAt = now;
+  if (!entry.arch || refresh) await entry.archJob;
+  if (!entry.arch) throw new Error(entry.archError || "no scan yet");
+  if (Date.now() - (entry.archLiveAt || 0) >= ARCH_LIVE_TTL_MS) {
+    const heartbeats = [...(activeHeartbeats(entry.slug) || []), ...(entry.archSessions || [])];
+    refreshArchActivity(entry.arch, { heartbeats, workingTasks });
+    entry.archLiveAt = Date.now();
+  }
   return entry.arch;
 }
 
@@ -307,7 +328,7 @@ function logDispatch(record) {
 async function fetchT3Threads(bin, repoRoot, { force = false } = {}) {
   const now = Date.now();
   const cached = t3ProjectModelCache.get(repoRoot);
-  if (!force && cached && now - cached.at < 8_000) return cached;
+  if (!force && cached && now - cached.at < 30_000) return cached;
   let picked = {
     at: now,
     threads: [],
@@ -611,18 +632,19 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && pathname === "/api/repos") {
     if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
-    const list = listRepos().map((reg) => {
+    const list = (await Promise.all(listRepos().map(async (reg) => {
       const entry = ensureEntry(reg.slug);
       if (!entry) return null;
+      const usage = await loadUsage(entry);
       return {
         ...entry.cache.summary({
           slug: reg.slug,
-          usage: loadUsage(entry),
+          usage,
           heartbeatAt: latestHeartbeat(reg.slug),
         }),
         worktrees: worktreeInfo(entry),
       };
-    }).filter(Boolean);
+    }))).filter(Boolean);
     return sendJson(req, res, 200, { repos: list, version: VERSION });
   }
 
@@ -635,10 +657,11 @@ const server = http.createServer(async (req, res) => {
       if (!isAuthed(req, url)) return sendJson(req, res, 403, { error: "unauthorized" });
       const entry = ensureEntry(slug);
       if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
+      const usage = await loadUsage(entry);
       entry.cache.sync();
       const snap = entry.cache.snapshot({
         slug,
-        usage: loadUsage(entry),
+        usage,
         hub: { port: activePort, token: TOKEN, slug },
         heartbeats: activeHeartbeats(slug),
       });
@@ -664,8 +687,12 @@ const server = http.createServer(async (req, res) => {
       const windowParam = url.searchParams.get("window");
       const windowMin = windowParam != null && windowParam !== "" ? Math.max(0, Number.parseInt(windowParam, 10) || 0) : 60;
       const refresh = url.searchParams.get("refresh") === "1";
-      const scan = loadArch(entry, { refresh });
-      return sendJson(req, res, 200, projectArch(scan, { level, scope, windowMin }));
+      try {
+        const scan = await loadArch(entry, { refresh });
+        return sendJson(req, res, 200, projectArch(scan, { level, scope, windowMin }));
+      } catch (error) {
+        return sendJson(req, res, 500, { error: `arch scan failed: ${error.message}` });
+      }
     }
 
     if (req.method === "GET" && sub === "threads") {
@@ -771,7 +798,7 @@ const server = http.createServer(async (req, res) => {
       const agent = sent.agent || prev?.agent || null;
       const provider = sent.provider || prev?.provider || (agent === "agy" ? "gemini" : (agent === "codex" ? "openai" : agent));
       heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent, provider, tool: sent.tool || null, file, touchMap });
-      if ((touchedNew || (file && file !== prev?.file)) && repos.has(slug)) repos.get(slug).archAt = 0;
+      if ((touchedNew || (file && file !== prev?.file)) && repos.has(slug)) repos.get(slug).archDirty = true;
       return sendJson(req, res, 200, { ok: true, at });
     } catch (error) {
       return sendJson(req, res, 400, { error: error.message });
