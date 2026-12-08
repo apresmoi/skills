@@ -119,6 +119,10 @@ When the `Arch` tab shows loops, heavy cross-imports, or oversized hotspot files
 4. **Split god files and thin the top shell.** Once the dependency direction is clean, decompose oversized components and monolithic routers (high LOC + high fan-out) into cohesive sub-modules (`commands/*`, focused hooks, dedicated scene/toolbar pieces) while keeping all public APIs and test assertions intact.
 5. **Lock boundaries in CI (architecture fitness tests).** Check in automated rules (such as `.dependency-cruiser.cjs` blocking cycles, upward layer imports, cross-feature imports, deep internal imports, and orphan dead files), wire `check:deps` into local `check` and CI (for npm workspaces in CI, include `--include-workspace-root` so root devDependencies install), and refresh `.tracker/arch.json` with `T arch --from-depcruise` plus semantic `layers`.
 
+`T worktrees` prints how many worktrees the project has open; `T worktrees 25` changes its warning
+limit (default 10). Past the limit, the page shows the count in red on the project card and header.
+Remove a worktree as soon as its work merges.
+
 `T budget claude 300M` sets a provider's token budget, so the page can show the
 percent of that subscription used. Without a budget it shows each provider's share of the spend.
 

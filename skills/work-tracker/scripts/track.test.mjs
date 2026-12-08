@@ -12,6 +12,7 @@ import {
 import { recentAgentActivity } from "./usage.mjs";
 import {
   RepoCache,
+  countWorktrees,
   readEventsPage,
   registerRepo,
   serverFile,
@@ -41,6 +42,7 @@ import {
   promote,
   prune,
   archive,
+  worktrees,
   read,
   show,
   stageMedia,
@@ -384,6 +386,34 @@ test("linked copies of a non-git project register as the one original project", 
   } finally {
     fs.rmSync(plain, { recursive: true, force: true });
     fs.rmSync(copy, { recursive: true, force: true });
+  }
+});
+
+test("open worktrees are counted from disk against a per-project limit that defaults to 10", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-home-"));
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-plain-"));
+  try {
+    execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "init"], { env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    for (const name of ["a", "b"]) execFileSync("git", ["-C", root, "worktree", "add", "-q", "--detach", path.join(home, name)]);
+    fs.rmSync(path.join(home, "b"), { recursive: true, force: true });
+    assert.deepEqual(worktrees(tracker, undefined, env), { count: 1, limit: 10 });
+    assert.deepEqual(worktrees(tracker, "0", env), { count: 1, limit: 0 });
+    assert.throws(() => worktrees(tracker, "lots", env));
+    const cache = new RepoCache(tracker);
+    cache.sync();
+    assert.equal(cache.worktreeLimit, 0);
+
+    const main = init(plain, "plain", env);
+    const copies = path.join(home, ".t3", "worktrees", path.basename(fs.realpathSync(plain)));
+    for (const name of ["t3-one", "t3-two"]) {
+      fs.mkdirSync(path.join(copies, name), { recursive: true });
+      fs.symlinkSync(main.tracker, path.join(copies, name, ".tracker"));
+    }
+    fs.mkdirSync(path.join(copies, "unrelated"));
+    assert.equal(countWorktrees(main.tracker, home), 2);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(plain, { recursive: true, force: true });
   }
 });
 

@@ -956,6 +956,7 @@
     gap: 5px;
   }
   .chips .loud { color: var(--ink); font-weight: 500; }
+  .chips .chip-warn { color: var(--dropped-fg); font-weight: 500; }
   .chips .dot-s {
     width: 6px;
     height: 6px;
@@ -6173,11 +6174,24 @@ function sortedRepos() {
   });
 }
 
+// Open worktrees, red once a project passes its limit (default 10, set with `T worktrees LIMIT`).
+function worktreeBadge(info, chip = false) {
+  if (!info?.count) return null;
+  const over = info.count > info.limit;
+  if (!over && !chip) return null;
+  const node = el("span", chip ? `chip-stat${over ? " chip-warn" : ""}` : "pill s-dropped",
+    `${over ? "⚠ " : ""}${info.count} ${info.count === 1 ? "worktree" : "worktrees"}`);
+  node.title = over
+    ? `${info.count} open worktrees, over this project's limit of ${info.limit}. Remove the finished ones.`
+    : `${info.count} open worktrees (limit ${info.limit})`;
+  return node;
+}
+
 function repoStatusPills(r) {
   const questionsN = r.waiting || 0;
   const stalledN = r.stalled || 0;
   const alerts = questionsN + stalledN;
-  const pills = [];
+  const pills = [worktreeBadge(r.worktrees)].filter(Boolean);
   if (r.pendingCount) pills.push(el("span", "pill s-queued", `${r.pendingCount} queued`));
   if (questionsN) pills.push(el("span", "pill s-waiting", `${questionsN} ${questionsN === 1 ? "question" : "questions"}`));
   if (stalledN) pills.push(el("span", "pill s-stalled", `${stalledN} stalled`));
@@ -6278,6 +6292,7 @@ function renderRepoMenu() {
     if (r.blocked) metaBits.push(`${r.blocked} blocked`);
     if (r.wishes) metaBits.push(`${r.wishes} ${r.wishes === 1 ? "wish" : "wishes"}`);
     if (r.tokens) metaBits.push(`${count(r.tokens)} tok`);
+    if (r.worktrees?.count && r.worktrees.count <= r.worktrees.limit) metaBits.push(`${r.worktrees.count} ${r.worktrees.count === 1 ? "worktree" : "worktrees"}`);
     const fill = el("i");
     fill.style.width = `${pct}%`;
 
@@ -6373,6 +6388,7 @@ function repoCard(r) {
   if (r.blocked) metaBits.push(`${r.blocked} blocked`);
   if (r.wishes) metaBits.push(`${r.wishes} ${r.wishes === 1 ? "wish" : "wishes"}`);
   if (r.tokens) metaBits.push(`${count(r.tokens)} tok`);
+  if (r.worktrees?.count && r.worktrees.count <= r.worktrees.limit) metaBits.push(`${r.worktrees.count} ${r.worktrees.count === 1 ? "worktree" : "worktrees"}`);
 
   const fill = el("i");
   fill.style.width = `${pct}%`;
@@ -6545,7 +6561,7 @@ function render() {
       LOUD.has(status) ? el("i", "dot-s") : null,
       `${n} ${status}`), status);
     return chip;
-  }), gatedCount ? el("span", "chip-stat", `${gatedCount} blocked`) : null);
+  }), gatedCount ? el("span", "chip-stat", `${gatedCount} blocked`) : null, worktreeBadge(data.worktrees, true));
 
   const asks = by("waiting").filter((task) => !task.answer && !isBlocked(task, tasks));
   const answered = by("waiting").filter((task) => task.answer);

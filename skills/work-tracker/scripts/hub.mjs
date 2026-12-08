@@ -14,6 +14,7 @@ import {
   Refused,
   ackActions,
   atomicWriteJson,
+  countWorktrees,
   getRepo,
   hubVersion,
   listRepos,
@@ -164,6 +165,16 @@ function loadUsage(entry) {
     // Usage scanning is strictly best-effort and never blocks live updates.
   }
   return entry.usage;
+}
+
+// Open worktrees against this project's limit, recounted at most once a minute.
+function worktreeInfo(entry) {
+  const now = Date.now();
+  if (entry.worktreesAt == null || now - entry.worktreesAt > 60_000) {
+    try { entry.worktreeCount = countWorktrees(entry.tracker); } catch { entry.worktreeCount = 0; }
+    entry.worktreesAt = now;
+  }
+  return { count: entry.worktreeCount, limit: entry.cache.worktreeLimit };
 }
 
 function mergeHeartbeats(entry, worktreePaths) {
@@ -603,11 +614,14 @@ const server = http.createServer(async (req, res) => {
     const list = listRepos().map((reg) => {
       const entry = ensureEntry(reg.slug);
       if (!entry) return null;
-      return entry.cache.summary({
-        slug: reg.slug,
-        usage: loadUsage(entry),
-        heartbeatAt: latestHeartbeat(reg.slug),
-      });
+      return {
+        ...entry.cache.summary({
+          slug: reg.slug,
+          usage: loadUsage(entry),
+          heartbeatAt: latestHeartbeat(reg.slug),
+        }),
+        worktrees: worktreeInfo(entry),
+      };
     }).filter(Boolean);
     return sendJson(req, res, 200, { repos: list, version: VERSION });
   }
@@ -628,7 +642,7 @@ const server = http.createServer(async (req, res) => {
         hub: { port: activePort, token: TOKEN, slug },
         heartbeats: activeHeartbeats(slug),
       });
-      return sendJson(req, res, 200, snap);
+      return sendJson(req, res, 200, { ...snap, worktrees: worktreeInfo(entry) });
     }
 
     if (req.method === "GET" && sub === "history") {
