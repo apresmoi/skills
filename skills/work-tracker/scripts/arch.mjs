@@ -292,10 +292,26 @@ export function scanWorktrees(root) {
   } catch {
     return worktrees;
   }
-  const blocks = raw.trim().split(/\n\n+/).slice(0, 16);
-  for (const block of blocks) {
-    const wtPath = /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim();
-    if (!wtPath || !fs.existsSync(wtPath)) continue;
+  // Only the most recently active worktrees get a git status: repos with hundreds of them would
+  // otherwise spend seconds here, and old ones are not where agents are working.
+  const active = (wtPath) => {
+    try {
+      const dotGit = path.join(wtPath, ".git");
+      const gitDir = fs.statSync(dotGit).isFile()
+        ? path.resolve(wtPath, /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(dotGit, "utf8"))[1].trim())
+        : dotGit;
+      return fs.statSync(path.join(gitDir, "index")).mtimeMs;
+    } catch {
+      return -1;
+    }
+  };
+  const blocks = raw.trim().split(/\n\n+/)
+    .map((block) => ({ block, wtPath: /^worktree\s+(.+)$/m.exec(block)?.[1]?.trim() }))
+    .filter(({ wtPath }) => wtPath && fs.existsSync(wtPath))
+    .map((each) => ({ ...each, at: fs.realpathSync(each.wtPath) === fs.realpathSync(root) ? Infinity : active(each.wtPath) }))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 16);
+  for (const { block, wtPath } of blocks) {
     const branch = /^branch\s+refs\/heads\/(.+)$/m.exec(block)?.[1]?.trim() || "detached";
     const isMain = fs.realpathSync(wtPath) === fs.realpathSync(root);
     let dirty = [];

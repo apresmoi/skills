@@ -111,11 +111,12 @@ export function findTracker(start) {
   const startAbs = path.resolve(start);
   for (let folder = startAbs; ; folder = path.dirname(folder)) {
     const candidate = path.join(folder, DIR);
-    if (fs.existsSync(candidate)) return candidate;
+    // A stray .tracker folder (say, one an app writes captures into) is not a tracker without its log.
+    if (fs.existsSync(path.join(candidate, "events.jsonl"))) return candidate;
     if (folder === path.dirname(folder)) break;
   }
   const mainRoot = gitMainRoot(startAbs);
-  if (mainRoot && fs.existsSync(path.join(mainRoot, DIR))) return path.join(mainRoot, DIR);
+  if (mainRoot && fs.existsSync(path.join(mainRoot, DIR, "events.jsonl"))) return path.join(mainRoot, DIR);
   return null;
 }
 
@@ -166,16 +167,23 @@ export function registerRepo(tracker, name, env = process.env) {
       slug = `${id.base}-${crypto.createHash("sha256").update(id.key).digest("hex").slice(0, 4)}`;
     }
   }
-  reg.repos[slug] = {
+  const prev = reg.repos[slug];
+  const next = {
     slug,
     key: id.key,
     root: id.root,
     tracker: id.tracker,
-    name: name || reg.repos[slug]?.name || path.basename(id.root),
+    name: name || prev?.name || path.basename(id.root),
     updatedAt: new Date().toISOString(),
   };
+  // Every tracker write lands here; rewriting the file each time made the hub tell every open tab
+  // to reload the project list. Write only when the entry changes, or hourly to keep the order fresh.
+  const same = prev && ["key", "root", "tracker", "name"].every((k) => prev[k] === next[k])
+    && Date.now() - (Date.parse(prev.updatedAt) || 0) < 60 * 60 * 1000;
+  if (same) return prev;
+  reg.repos[slug] = next;
   atomicWriteJson(file, reg);
-  return reg.repos[slug];
+  return next;
 }
 
 export function listRepos(env = process.env) {

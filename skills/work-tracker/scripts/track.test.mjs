@@ -389,6 +389,12 @@ test("linked copies of a non-git project register as the one original project", 
   }
 });
 
+test("a stray .tracker folder without an event log never hijacks the project's tracker", () => {
+  const sub = path.join(root, "research");
+  fs.mkdirSync(path.join(sub, ".tracker", "live-phone"), { recursive: true });
+  assert.equal(fs.realpathSync(find(sub)), fs.realpathSync(tracker));
+});
+
 test("open worktrees are counted from disk against a per-project limit that defaults to 10", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-home-"));
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-plain-"));

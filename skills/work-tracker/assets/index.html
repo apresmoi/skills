@@ -7053,6 +7053,33 @@ async function fetchRepoThreads() {
   } catch {}
 }
 
+// Many agents send bursts of updates. Each kind of refresh runs at most once per window, trailing,
+// with one request in flight, so a tab never queues a reload per signal.
+const PULL_MS = { repo: 1000, list: 3000 };
+const pulls = {};
+function pull(kind) {
+  const job = pulls[kind] ||= { timer: null, busy: false, again: false, last: 0 };
+  if (job.busy) { job.again = true; return; }
+  if (job.timer) return;
+  job.timer = setTimeout(async () => {
+    job.timer = null;
+    job.busy = true;
+    job.last = Date.now();
+    try {
+      if (kind === "repo") await fetchActiveRepo();
+      else {
+        await fetchRepoList();
+        if (ui.viewMode === "overview") safeRender();
+        else syncRepoPicker();
+      }
+    } finally {
+      job.busy = false;
+      if (job.again) { job.again = false; pull(kind); }
+    }
+  }, Math.max(0, PULL_MS[kind] - (Date.now() - job.last)));
+}
+
+let threadsAt = 0;
 async function fetchActiveRepo() {
   if (!hubConfig || !activeSlug) return false;
   try {
@@ -7065,7 +7092,7 @@ async function fetchActiveRepo() {
     hubConnected = true;
     setData(snap);
     safeRender();
-    fetchRepoThreads();
+    if (Date.now() - threadsAt > 30_000) { threadsAt = Date.now(); fetchRepoThreads(); }
     return true;
   } catch {
     return false;
@@ -7086,26 +7113,17 @@ function connectStream() {
     read = Date.now();
     stamp();
   });
-  stream.addEventListener("update", async (event) => {
+  stream.addEventListener("update", (event) => {
     hubConnected = true;
-    try {
-      const msg = JSON.parse(event.data);
-      if (ui.viewMode === "overview") {
-        await fetchRepoList();
-        safeRender();
-      } else if (!msg.slug || msg.slug === activeSlug) {
-        if (data?.rev == null || msg.rev !== data.rev) await fetchActiveRepo();
-        fetchRepoList().then(syncRepoPicker);
-      }
-    } catch {
-      await fetchActiveRepo();
+    let msg = {};
+    try { msg = JSON.parse(event.data); } catch {}
+    if (ui.viewMode === "overview") pull("list");
+    else if (!msg.slug || msg.slug === activeSlug) {
+      if (data?.rev == null || msg.rev !== data.rev) pull("repo");
+      pull("list");
     }
   });
-  stream.addEventListener("repos", async () => {
-    await fetchRepoList();
-    if (ui.viewMode === "overview") safeRender();
-    else syncRepoPicker();
-  });
+  stream.addEventListener("repos", () => pull("list"));
   stream.onerror = () => {
     hubConnected = false;
     try { stream.close(); } catch {}
@@ -7156,6 +7174,7 @@ async function selectRepo(slug, { push = true, scope = "" } = {}) {
   ui.toastLink = "";
   ui.targetThread = "";
   repoThreads = [];
+  threadsAt = 0;
   repoActiveThread = null;
   if (push && location.protocol.startsWith("http")) {
     const nextUrl = new URL(location.href);
