@@ -39,6 +39,7 @@ import {
   pending,
   promote,
   prune,
+  archive,
   read,
   show,
   stageMedia,
@@ -331,6 +332,22 @@ test("project about and wishlist ideas stay separate until promoted or pruned", 
   assert.equal(tasks.get("infill").desc, "Fill flat pieces with a grid.");
   assert.throws(() => promote(tracker, "infill", {}, env));
   assert.throws(() => prune(tracker, "infill", {}, env));
+});
+
+test("finished work archives to History only once every branch is closed, and reopening brings it back", () => {
+  add(tracker, "ship", "Ship it", { status: "working" }, env);
+  add(tracker, "ship-docs", "Docs", { parent: "ship", status: "done" }, env);
+  add(tracker, "ship-code", "Code", { parent: "ship", status: "working" }, env);
+  add(tracker, "old", "Old idea", { status: "dropped" }, env);
+  assert.throws(() => archive(tracker, "ship", {}, env), /open work/);
+  assert.deepEqual(archive(tracker, undefined, {}, env), ["ship-docs", "old"]);
+  change(tracker, "ship-code", { status: "done" }, env);
+  change(tracker, "ship", { status: "done" }, env);
+  assert.deepEqual(archive(tracker, undefined, {}, env), ["ship"]);
+  assert.deepEqual(archive(tracker, "ship", {}, env), []);
+  assert.equal(fold(read(tracker)).get("ship").archived, true);
+  change(tracker, "ship", { status: "working" }, env);
+  assert.equal(fold(read(tracker)).get("ship").archived, undefined);
 });
 
 test("git worktrees share the main checkout tracker and global repo slug", () => {

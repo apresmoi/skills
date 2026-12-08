@@ -52,8 +52,15 @@ T add data-edges "Sample edge cases" --parent data      # a branch of `data`
 T set data-edges done --note "all 40 cases pass"
 T set old-idea dropped --note "no gain over baseline"
 T note data "Half of the files processed" --progress 50
+T archive data --note "shipped in v0.2"                 # finished work leaves Work for History
+T archive                                                # archive every finished subtree
 T show                                                   # the tree as text
 ```
+
+**Move finished work to History.** When a task and all its branches are `done` or `dropped`, run
+`T archive ID` so Work only shows live work. `T archive` with no id sweeps everything finished. The
+page also hides finished work a day after it closed, so an unarchived task never clutters for long.
+A task with open branches refuses to archive; reopening a task (any open status) brings it back.
 
 `add`, `set` and `note` also take:
 
@@ -154,6 +161,8 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 - Ids are short, stable and lowercase with dashes. Titles are plain words.
 - A new direction that grows out of a task is a child (`--parent`), not a rename.
 - Mark `done` only after checking the result. Put the proof in the note.
+- When the last open branch of a task closes, close the parent too, then `T archive` it. Never leave a
+  parent `working` with nothing open under it.
 - When work is dropped or stopped, the note says why in one line.
 - Keep one `working` task per active line of work, and at least one `next`.
 - Notes are short facts. Never put secrets or private data in them.
@@ -171,6 +180,7 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 - **Harness-matched skins:** matches T3 Code, Cursor, VS Code, or Claude automatically, with a top-right skin switcher (including T3 Light, Warm Paper, and Terminal).
 - **Waiting on you / calm bar:** surfaces decisions and stalled working tasks (>20m silent without heartbeats or logs) at the top, or shows a quiet All clear bar when nothing needs you.
 - **Durable one-click steering:** Pause, Resume, Snooze +1d, Wake now, Promote to Next, Prune, and Steer buttons save immediately and display `queued for agent` until acknowledged.
+- **Work shows live work only:** archived tasks, and anything finished over a day ago, move to History; a toggle at the bottom shows them again.
 - **Work, Flow map, Wishlist, History, Spending:** compact narrow-pane cards, progressive disclosure sub-tabs (`Summary | Log | Details`), clickable visual captures, SVG flow graph, separate wishlist catalog, paginated history, and token spend.
 
 Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.

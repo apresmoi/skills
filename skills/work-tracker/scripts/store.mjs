@@ -13,7 +13,7 @@ export const GLYPH = {
 };
 export const FIELDS = [
   "title", "parent", "status", "progress", "note", "desc", "agent", "model",
-  "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread",
+  "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread", "archived",
 ];
 export const MEDIA_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
 export const STALL_MS = 20 * 60 * 1000;
@@ -304,6 +304,7 @@ export class RepoCache {
       if (event.status) {
         delete task.ask;
         delete task.answer;
+        if (event.status !== "done" && event.status !== "dropped") delete task.archived;
         if (event.status === "working" || event.status === "done" || event.status === "dropped") {
           delete task.until;
           delete task.after;
@@ -339,7 +340,7 @@ export class RepoCache {
 
   pushRecent(index, event) {
     const row = { index, ts: event.ts };
-    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack"]) {
+    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived"]) {
       if (event[k] != null) row[k] = event[k];
     }
     this.recentEvents.push(row);

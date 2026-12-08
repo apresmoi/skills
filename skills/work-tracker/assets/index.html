@@ -1846,6 +1846,7 @@
     font-size: 11px;
   }
   .map-toggle:hover { border-color: var(--mute); }
+  .shelf { margin-top: 12px; }
   .map-wrap {
     background: var(--surface);
     border: 1px solid var(--border);
@@ -2047,7 +2048,7 @@ const LABEL = { waiting: "waiting on you", idea: "idea", pruned: "pruned" };
 const CLOSED = new Set(["done", "dropped"]);
 const ORDER = ["working", "waiting", "next", "paused", "stopped", "planned", "dropped", "done"];
 const LOUD = new Set(["working", "waiting", "next"]);
-const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "model", "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread"];
+const FIELDS = ["title", "parent", "status", "progress", "note", "desc", "agent", "model", "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread", "archived"];
 const PROVIDERS = [
   ["claude", /claude|anthropic|opus|sonnet|haiku/],
   ["openai", /openai|chatgpt|gpt|codex/],
@@ -2086,7 +2087,7 @@ const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
 const ui = {
   viewMode: "repo", tab: "tree", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
-  said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, mapPick: null, wishPruned: false,
+  said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, showArchived: false, mapPick: null, wishPruned: false,
   nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
   archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", arch3dMode: "rotate", archEdges: "all", archSpin: false, archUnlinked: false,
@@ -2492,6 +2493,7 @@ function fold(events) {
     if (event.status) {
       delete task.ask;
       delete task.answer;
+      if (!CLOSED.has(event.status)) delete task.archived;
       if (event.status === "working" || event.status === "done" || event.status === "dropped") {
         delete task.until;
         delete task.after;
@@ -2558,6 +2560,18 @@ function cost(task) {
 
 function settled(task) {
   return CLOSED.has(task.status) && task.kids.every(settled);
+}
+
+// Finished work leaves the Work tab once archived, or a day after its last branch closed. History keeps it.
+const ARCHIVE_MS = 24 * 60 * 60 * 1000;
+function closedAt(task) {
+  return Math.max(Date.parse(task.ended) || 0, ...task.kids.map(closedAt));
+}
+function archived(task) {
+  return settled(task) && (task.archived || Date.now() - closedAt(task) > ARCHIVE_MS);
+}
+function countArchived(items) {
+  return items.reduce((sum, task) => sum + (archived(task) ? 1 : countArchived(task.kids)), 0);
 }
 
 function hit(task) {
@@ -2895,6 +2909,7 @@ function list(itemsList, parent, tasks) {
     run = [];
   };
   for (const task of itemsList.filter(shown)) {
+    if (!ui.query && !ui.showArchived && archived(task)) continue;
     if (settled(task)) { run.push(task); continue; }
     flush();
     items.push(branch(task, tasks));
@@ -2970,6 +2985,7 @@ function story(event, known) {
   } else if (event.status) {
     parts.push(`is now ${LABEL[event.status] || event.status}`);
   }
+  if (event.archived) parts.push("moved to history");
   if (event.steer?.type) parts.push(`owner ${event.steer.type}`);
   if (event.ask) parts.push(`asks: ${event.ask.question}`);
   if (event.answer) parts.push(`answered: ${said(event.answer)}`);
@@ -6670,7 +6686,12 @@ function render() {
 
   if (ui.tab === "tree") {
     const items = list(roots, "", tasks);
-    view.replaceChildren(items.length ? el("ul", "roots", ...items) : el("div", "empty", "Nothing matches."));
+    const hidden = ui.query ? 0 : countArchived(roots);
+    const shelf = hidden || ui.showArchived ? el("button", "map-toggle shelf", ui.showArchived
+      ? "Hide archived"
+      : `${hidden} finished ${hidden === 1 ? "task" : "tasks"} moved to History · show`) : null;
+    if (shelf) shelf.onclick = () => { ui.showArchived = !ui.showArchived; render(); };
+    view.replaceChildren(items.length ? el("ul", "roots", ...items) : el("div", "empty", hidden ? "All clear. Finished work is in History." : "Nothing matches."), ...(shelf ? [shelf] : []));
     return;
   }
 

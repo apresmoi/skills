@@ -90,6 +90,7 @@ export function fold(events) {
     if (event.status) {
       delete task.ask;
       delete task.answer;
+      if (event.status !== "done" && event.status !== "dropped") delete task.archived;
       if (event.status === "working" || event.status === "done" || event.status === "dropped") {
         delete task.until;
         delete task.after;
@@ -242,6 +243,30 @@ export function prune(tracker, id, fields = {}, env = process.env) {
   if (item.kind !== "wish") refuse(`\`${id}\` is a task, not a wish; use \`set ${id} dropped\``);
   const next = prepareFields(tracker, fields, tasks);
   append(tracker, { id, status: "pruned", ...next }, env);
+}
+
+// Move finished work off the Work tab into History. A task archives only when it and every branch under it are done or dropped.
+export function archive(tracker, id, fields = {}, env = process.env) {
+  const tasks = fold(read(tracker));
+  const kids = new Map();
+  for (const task of tasks.values()) {
+    if (task.kind === "wish" || !task.parent) continue;
+    if (!kids.has(task.parent)) kids.set(task.parent, []);
+    kids.get(task.parent).push(task);
+  }
+  const settled = (task) => (task.status === "done" || task.status === "dropped") && (kids.get(task.id) ?? []).every(settled);
+  let picked;
+  if (id) {
+    const task = tasks.get(id);
+    if (!task || task.kind === "wish") refuse(`task \`${id}\` does not exist`);
+    if (!settled(task)) refuse(`\`${id}\` still has open work; finish or drop it first`);
+    picked = task.archived ? [] : [task];
+  } else {
+    picked = [...tasks.values()].filter((task) => task.kind !== "wish" && !task.archived && settled(task)
+      && !(tasks.get(task.parent) && settled(tasks.get(task.parent))));
+  }
+  for (const task of picked) append(tracker, { id: task.id, archived: true, ...fields }, env);
+  return picked.map((task) => task.id);
 }
 
 export function ask(tracker, id, question, options = [], fields = {}, env = process.env) {
@@ -625,7 +650,7 @@ export function show(tracker) {
   const wishes = items.filter((each) => each.kind === "wish" && each.status !== "pruned");
   const lines = [];
   const walk = (parent, depth) => {
-    for (const task of tasks.filter((each) => each.parent === parent)) {
+    for (const task of tasks.filter((each) => each.parent === parent && !each.archived)) {
       const share = task.progress != null ? ` ${task.progress}%` : "";
       const gates = blockers(task, map).map((g) => (
         g.kind === "until" ? `until ${g.until}` : g.kind === "after" ? `after ${g.ids.join(",")}` : g.label
@@ -636,6 +661,8 @@ export function show(tracker) {
     }
   };
   walk(null, 0);
+  const shelved = tasks.filter((each) => each.archived && !map.get(each.parent)?.archived).length;
+  if (shelved) lines.push(`(${shelved} finished in History)`);
   if (wishes.length) {
     lines.push("Wishlist:");
     for (const item of wishes) {
@@ -656,6 +683,7 @@ const USAGE = `usage:
   track.mjs wish ID "TITLE" [--tag T] [options] capture a future idea in the wishlist
   track.mjs promote ID [--status S] [--parent ID] move a wishlist idea into the work tree
   track.mjs prune ID [--note TEXT]             discard a wishlist idea
+  track.mjs archive [ID] [--note TEXT]         move finished work to History (no ID: all of it)
   track.mjs drain [--thread ID] [--all]        claim and print queued clicks/answers exact-once
   track.mjs inbox [--thread ID] [--all]        wait for the owner's answers, print them, exit
   track.mjs watch [--thread ID] [--all]        wait for answers or steering clicks, print, exit
@@ -798,6 +826,9 @@ async function main() {
     promote(tracker, rest[0], { ...extra, parent: values.parent, status: values.status ? status(values.status) : "next" });
   } else if (command === "prune" && rest.length === 1) {
     prune(tracker, rest[0], extra);
+  } else if (command === "archive" && rest.length <= 1) {
+    const ids = archive(tracker, rest[0], extra);
+    console.log(ids.length ? `archived: ${ids.join(", ")}` : "nothing to archive");
   } else if (command === "budget" && rest.length === 2) {
     budget(tracker, rest[0], tokens(rest[1]));
   } else if (command === "usage") {
