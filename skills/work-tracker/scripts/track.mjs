@@ -15,10 +15,12 @@ import {
   MEDIA_EXT,
   Refused,
   RepoCache,
+  WORKTREE_LIMIT,
   appendRawEvent,
   asking,
   atomicWriteJson,
   blockers,
+  countWorktrees,
   detectHarness,
   detectThread,
   drainPending,
@@ -632,6 +634,16 @@ export function uninstallHooks(env = process.env, target = "all") {
   return hooksStatus(env, target);
 }
 
+// Open worktrees and this project's warning limit; pass a limit to change it.
+export function worktrees(tracker, limit, env = process.env) {
+  if (limit != null) {
+    if (!/^\d+$/.test(String(limit))) refuse(`worktree limit must be a whole number: ${limit}`);
+    append(tracker, { worktreeLimit: Number(limit) }, env);
+  }
+  const set = read(tracker).findLast((event) => event.worktreeLimit != null);
+  return { count: countWorktrees(tracker), limit: set ? set.worktreeLimit : WORKTREE_LIMIT };
+}
+
 export function budget(tracker, provider, count, env = process.env) {
   append(tracker, { budget: { provider: provider.toLowerCase(), tokens: count } }, env);
 }
@@ -690,6 +702,7 @@ const USAGE = `usage:
   track.mjs serve [--stop]                     start (or stop) the shared local hub and print URLs
   track.mjs hooks [status|install|uninstall] [--agent claude|codex|grok|agy|all]
   track.mjs budget PROVIDER TOKENS             token budget, for the percent used
+  track.mjs worktrees [LIMIT]                  count open worktrees; set the warning limit (default 10)
   track.mjs arch [--level packages|subsystems|files] [--import FILE] [--from-depcruise FILE]
                                                inspect or import architecture graph (.tracker/arch.json)
   track.mjs usage                              recount agent session tokens
@@ -829,6 +842,10 @@ async function main() {
   } else if (command === "archive" && rest.length <= 1) {
     const ids = archive(tracker, rest[0], extra);
     console.log(ids.length ? `archived: ${ids.join(", ")}` : "nothing to archive");
+  } else if (command === "worktrees" && rest.length <= 1) {
+    const info = worktrees(tracker, rest[0]);
+    console.log(`${info.count} open worktrees (warning above ${info.limit})${info.count > info.limit ? ": clean up finished ones" : ""}`);
+    if (!rest.length) return;
   } else if (command === "budget" && rest.length === 2) {
     budget(tracker, rest[0], tokens(rest[1]));
   } else if (command === "usage") {

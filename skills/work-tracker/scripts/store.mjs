@@ -121,6 +121,31 @@ export function findTracker(start) {
 
 // Resolve the tracker folder itself, so linked copies of a project (such as T3's non-git worktrees,
 // which link every top-level entry back to the original) all register as that one project.
+export const WORKTREE_LIMIT = 10;
+
+// Open worktrees, counted from disk without running git: git's own list under .git/worktrees (only
+// those whose folder still exists), or for a non-git project, T3's linked copies under
+// ~/.t3/worktrees/<project> whose .tracker leads back to this one.
+export function countWorktrees(tracker, home = os.homedir()) {
+  const realTracker = fs.realpathSync(tracker);
+  const root = path.dirname(realTracker);
+  const list = (dir) => { try { return fs.readdirSync(dir); } catch { return []; } };
+  const gitWorktrees = path.join(root, ".git", "worktrees");
+  if (fs.existsSync(path.join(root, ".git"))) {
+    return list(gitWorktrees).filter((name) => {
+      try {
+        return fs.existsSync(fs.readFileSync(path.join(gitWorktrees, name, "gitdir"), "utf8").trim());
+      } catch {
+        return false;
+      }
+    }).length;
+  }
+  const copies = path.join(home, ".t3", "worktrees", path.basename(root));
+  return list(copies).filter((name) => {
+    try { return fs.realpathSync(path.join(copies, name, ".tracker")) === realTracker; } catch { return false; }
+  }).length;
+}
+
 export function repoIdentity(tracker) {
   const root = path.dirname(fs.realpathSync(tracker));
   const common = gitCommonDir(root);
@@ -274,6 +299,7 @@ export class RepoCache {
     this.tasks = new Map();
     this.spend = {};
     this.budgets = {};
+    this.worktreeLimit = WORKTREE_LIMIT;
     this.pendingActions = new Map();
     this.recentEvents = [];
   }
@@ -286,6 +312,7 @@ export class RepoCache {
     if (event.about != null) this.about = event.about;
     if (event.harness) this.harness = event.harness;
     if (event.budget) this.budgets[event.budget.provider] = event.budget.tokens;
+    if (event.worktreeLimit != null) this.worktreeLimit = event.worktreeLimit;
     if (event.ack) {
       this.pendingActions.delete(event.ack);
       this.pushRecent(index, event);
