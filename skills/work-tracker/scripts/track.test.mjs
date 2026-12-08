@@ -29,6 +29,7 @@ import {
   drain,
   ensureHub,
   find,
+  listRepos,
   fold,
   hooksStatus,
   init,
@@ -367,6 +368,22 @@ test("git worktrees share the main checkout tracker and global repo slug", () =>
   } finally {
     try { execFileSync("git", ["-C", root, "worktree", "remove", "--force", wtDir]); } catch {}
     fs.rmSync(wtDir, { recursive: true, force: true });
+  }
+});
+
+test("linked copies of a non-git project register as the one original project", () => {
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-plain-"));
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "tracker-copy-"));
+  try {
+    const main = init(plain, "plain", env);
+    fs.symlinkSync(main.tracker, path.join(copy, ".tracker"));
+    const regCopy = registerRepo(find(copy), undefined, env);
+    assert.equal(regCopy.slug, main.slug);
+    assert.equal(regCopy.root, fs.realpathSync(plain));
+    assert.equal(listRepos(env).filter((r) => fs.realpathSync(r.tracker) === fs.realpathSync(main.tracker)).length, 1);
+  } finally {
+    fs.rmSync(plain, { recursive: true, force: true });
+    fs.rmSync(copy, { recursive: true, force: true });
   }
 });
 

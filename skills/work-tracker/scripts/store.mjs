@@ -119,8 +119,10 @@ export function findTracker(start) {
   return null;
 }
 
+// Resolve the tracker folder itself, so linked copies of a project (such as T3's non-git worktrees,
+// which link every top-level entry back to the original) all register as that one project.
 export function repoIdentity(tracker) {
-  const root = fs.realpathSync(path.dirname(tracker));
+  const root = path.dirname(fs.realpathSync(tracker));
   const common = gitCommonDir(root);
   const key = common || root;
   const base = path.basename(root).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "") || "project";
@@ -154,7 +156,16 @@ export function registerRepo(tracker, name, env = process.env) {
 export function listRepos(env = process.env) {
   const file = path.join(stateDir(env), "repos.json");
   const reg = readJsonSafe(file, { repos: {} });
-  const list = Object.values(reg.repos || {}).filter((r) => r?.tracker && fs.existsSync(path.join(r.tracker, "events.jsonl")));
+  const seen = new Set();
+  const list = Object.values(reg.repos || {})
+    .filter((r) => r?.tracker && fs.existsSync(path.join(r.tracker, "events.jsonl")))
+    .sort((a, b) => Number(b.root === path.dirname(fs.realpathSync(b.tracker))) - Number(a.root === path.dirname(fs.realpathSync(a.tracker))))
+    .filter((r) => {
+      const real = fs.realpathSync(r.tracker);
+      if (seen.has(real)) return false;
+      seen.add(real);
+      return true;
+    });
   return list.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 }
 
