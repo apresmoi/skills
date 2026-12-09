@@ -33,7 +33,7 @@ const SKILL_DIR = path.resolve(HERE, "..");
 const PAGE_FILE = path.join(SKILL_DIR, "assets", "index.html");
 const ICONS_DIR = path.join(SKILL_DIR, "assets", "icons");
 
-const DEFAULT_PORT = 47831;
+const DEFAULT_PORT = 7777;
 const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 60 * 1000);
 const USAGE_TTL_MS = Math.max(1000, Number(process.env.WORK_TRACKER_USAGE_TTL_MS) || 15000);
 const ARCH_TTL_MS = Math.max(2000, Number(process.env.WORK_TRACKER_ARCH_TTL_MS) || 30000);

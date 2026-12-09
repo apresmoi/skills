@@ -42,7 +42,7 @@ open .tracker/index.html             # also works offline and auto-connects to t
 The folder is ignored through `.git/info/exclude`, so it never reaches a commit
 and the shared `.gitignore` stays untouched.
 
-The local hub (`hub.mjs`) starts automatically on demand at `http://tracker.localhost:47831` (loopback only), streams live SSE updates, and shuts itself down cleanly after 30 minutes idle with no open browser tabs.
+The local hub (`hub.mjs`) starts automatically on demand at `http://tracker.localhost:7777` (loopback only), streams live SSE updates, and shuts itself down cleanly after 30 minutes idle with no open browser tabs.
 
 ## Record work
 
