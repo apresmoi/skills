@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Lazy local work-tracker hub: serves live folded snapshots, SSE updates,
-// multi-repo overview, and durable click endpoints on 127.0.0.1.
+// multi-repo overview, and durable click endpoints on the loopback (http://tracker.localhost:PORT).
 // Starts on demand and shuts itself down cleanly when idle with no open tabs.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -70,7 +70,7 @@ function touch() {
 function isLocalOrigin(origin) {
   if (!origin) return false;
   if (origin === "null") return true; // file:// preview (T3 Code or local browser)
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+  return /^https?:\/\/(127\.0\.0\.1|\[::1\]|([a-z0-9-]+\.)?localhost)(:\d+)?$/i.test(origin);
 }
 
 function corsHeaders(req) {
@@ -843,6 +843,7 @@ function shutdown(code = 0) {
   }
   sseClients.clear();
   removeOwnServerFile();
+  try { server6?.close(); } catch {}
   server.close(() => process.exit(code));
   setTimeout(() => process.exit(code), 500).unref();
 }
@@ -884,6 +885,7 @@ idleTimer.unref();
 process.once("SIGINT", () => shutdown(0));
 process.once("SIGTERM", () => shutdown(0));
 
+let server6 = null;
 function listen(port, allowFallback) {
   server.once("error", (err) => {
     if (err.code === "EADDRINUSE" && allowFallback && port !== 0) {
@@ -895,6 +897,10 @@ function listen(port, allowFallback) {
   });
   server.listen(port, "127.0.0.1", () => {
     activePort = server.address().port;
+    // Browsers send tracker.localhost to ::1 first, so answer on the IPv6 loopback too (best effort).
+    server6 = http.createServer(server.listeners("request")[0]);
+    server6.on("error", () => { server6 = null; });
+    server6.listen(activePort, "::1");
     atomicWriteJson(serverFile(), {
       pid: process.pid,
       port: activePort,
