@@ -152,7 +152,7 @@ function pruneTurns(env) {
 const LOOK_CMDS = new Set(["ls", "cat", "head", "tail", "grep", "rg", "find", "sed", "awk", "wc", "stat", "file", "lsof",
   "ps", "pwd", "echo", "printf", "which", "date", "du", "df", "tree", "jq", "less", "readlink", "realpath", "basename",
   "dirname", "sort", "uniq", "cut", "tr", "diff", "strings", "test", "[", "true", "type", "env", "uname", "whoami", "cd"]);
-const LOOK_GIT = /^(status|log|diff|show|branch|rev-parse|ls-files|remote|blame|grep|describe|config)$/;
+const LOOK_GIT = /^(status|log|diff|show|branch|rev-parse|ls-files|remote|blame|grep|describe|config|fetch)$/;
 
 export function isLookOnly(rawArgs) {
   let cmd = rawArgs?.command ?? rawArgs?.cmd;
