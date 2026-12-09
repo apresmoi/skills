@@ -4,14 +4,22 @@
 // heartbeat to the local hub and drains queued owner clicks exact-once on delivery-capable events.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  RepoCache,
   detectThread,
   drainPending,
   findTracker,
   listRepos,
   readServer,
   registerRepo,
+  stateDir,
 } from "./store.mjs";
+
+const TRACK = path.join(path.dirname(fileURLToPath(import.meta.url)), "track.mjs");
+const TURN_TTL_MS = 2 * 24 * 60 * 60 * 1000;
+// Tracker commands that write; `show`, `drain`, `serve` and friends only read.
+const REPORT_RE = /(track\.mjs["']?|\bT)\s+(add|set|note|ask|wish|promote|prune|archive)\b/;
 
 function readStdinBrief(timeoutMs = 80) {
   if (process.stdin.isTTY) return Promise.resolve("");
@@ -114,6 +122,68 @@ function extractFiles(rawArgs) {
   return [...new Set(out)].slice(0, 12);
 }
 
+// Per-session turn state: did this turn do work, and did it report to the tracker?
+function turnFile(key, env = process.env) {
+  return path.join(stateDir(env), "turns", `${String(key).replace(/[^\w.-]/g, "_").slice(0, 120)}.json`);
+}
+
+function readTurn(key, env) {
+  try { return JSON.parse(fs.readFileSync(turnFile(key, env), "utf8")); } catch { return null; }
+}
+
+function writeTurn(key, turn, env) {
+  const file = turnFile(key, env);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(turn));
+}
+
+function pruneTurns(env) {
+  const dir = path.join(stateDir(env), "turns");
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  const cutoff = Date.now() - TURN_TTL_MS;
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try { if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file); } catch {}
+  }
+}
+
+export function recordTurn(key, eventName, { kind, rawArgs }, env = process.env) {
+  if (eventName === "UserPromptSubmit") {
+    pruneTurns(env);
+    writeTurn(key, { start: new Date().toISOString(), work: false, reported: false }, env);
+    return;
+  }
+  if (!/^PostToolUse/.test(eventName)) return;
+  const turn = readTurn(key, env) || { start: new Date().toISOString(), work: false, reported: false };
+  const isReport = REPORT_RE.test(JSON.stringify(rawArgs || {}));
+  const reported = turn.reported || isReport;
+  const work = turn.work || (!isReport && kind !== "read");
+  if (reported === turn.reported && work === turn.work) return;
+  writeTurn(key, { ...turn, work, reported }, env);
+}
+
+// End of turn: a turn that did work in a tracked repo must report it once before stopping.
+export function stopReason(key, tracker, { stopActive = false, thread = null } = {}, env = process.env) {
+  if (stopActive) return null;
+  const turn = readTurn(key, env);
+  if (!turn?.work || turn.reported || turn.nudged) return null;
+  writeTurn(key, { ...turn, nudged: true }, env);
+  const cache = new RepoCache(tracker);
+  cache.sync();
+  const open = [...cache.tasks.values()].filter((t) => t.kind !== "wish"
+    && ["working", "waiting", "paused", "next"].includes(t.status)
+    && (!thread || t.thread === thread));
+  const lines = open.slice(0, 8).map((t) => `- ${t.id} (${t.status}): ${t.title}`);
+  return [
+    `This project has a work tracker and you did work this turn without reporting it.`,
+    `Before you stop, update it with node ${TRACK}: \`set ID done|waiting|paused|working --note "..."\`, \`note ID "..."\`, or \`add ID "TITLE"\` for new work.`,
+    `A task stays "working" only while something is still running after this turn.`,
+    lines.length ? `Your open tasks:\n${lines.join("\n")}` : `You have no open tasks yet; add one for what you did.`,
+    `If nothing here is worth tracking, just finish again.`,
+  ].join("\n");
+}
+
 async function main() {
   let payload = null;
   try {
@@ -136,6 +206,16 @@ async function main() {
     return;
   }
 
+  const turnKey = payload?.session_id || payload?.conversationId || detectThread(process.env);
+  if (eventName === "Stop") {
+    const reason = turnKey && stopReason(turnKey, tracker, {
+      stopActive: Boolean(payload?.stop_hook_active),
+      thread: detectThread(process.env),
+    });
+    if (reason) console.log(JSON.stringify({ decision: "block", reason }));
+    return;
+  }
+
   const thread = payload?.conversationId
     || payload?.session_id
     || process.env.GROK_SESSION_ID
@@ -146,6 +226,9 @@ async function main() {
   const files = extractFiles(rawArgs);
   const file = files[0] || null;
   const kind = classifyTool(tool);
+  if (turnKey) {
+    try { recordTurn(turnKey, eventName, { kind, rawArgs }); } catch {}
+  }
 
   const hub = readServer(process.env);
   if (hub) {
@@ -179,6 +262,11 @@ async function main() {
   emitResponse(agent, eventName, lines);
 }
 
-main().catch(() => {
-  if (parseAgentArg() === "agy") console.log("{}");
-});
+const invoked = (() => {
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (invoked) {
+  main().catch(() => {
+    if (parseAgentArg() === "agy") console.log("{}");
+  });
+}
