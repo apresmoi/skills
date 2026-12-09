@@ -1022,7 +1022,7 @@ test("end of turn sends an agent back once when it worked without reporting", ()
 
 test("only shell commands that change things count as work", async () => {
   const { isLookOnly } = await import("./hook.mjs");
-  for (const c of ["ls -la", "git log --oneline -3", "grep -n x a.js | head", "for p in 1 2; do lsof -i:$p >/dev/null && echo y; done"]) {
+  for (const c of ["ls -la", "git log --oneline -3", "git fetch -q && git status -sb | head; git log --oneline origin/main -1", "grep -n x a.js | head", "for p in 1 2; do lsof -i:$p >/dev/null && echo y; done"]) {
     assert.equal(isLookOnly({ command: c }), true, c);
   }
   for (const c of ["npm test", "git commit -m x", "echo hi > a.txt", "sed -i '' s/a/b/ f", "rm -rf x", "for f in *; do rm $f; done"]) assert.equal(isLookOnly({ command: c }), false, c);
