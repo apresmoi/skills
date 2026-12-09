@@ -6,7 +6,9 @@ description: Keep a live local page of the work in a project - what is being don
 # work-tracker: an event history that draws itself
 
 A project with a `.tracker/` folder is a tracked project. Record every change
-of work there as it happens. The user watches the page instead of asking for status.
+of work there as it happens. The page is a mirror of the chat, never a replacement:
+every update, result and question still goes in your normal reply in the thread, and the
+tracker gets a short copy.
 
 ```
 Global CLI & Hub (~/.agents/skills/work-tracker/scripts/)
@@ -128,6 +130,9 @@ percent of that subscription used. Without a budget it shows each provider's sha
 
 ## Ask, steer, and receive clicks durably
 
+Ask in the chat first, as you normally would; `T ask` puts a copy on the page so the owner can
+also answer there. Never ask only on the page.
+
 ```bash
 T ask data "Keep the old files?" --options "keep|delete|archive"   # sets the task waiting
 T ask name "What should we call it?"                                # no options: free text only
@@ -175,6 +180,7 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 - Every `T ask` gets a `--desc` the owner can decide from with no other context: what it is, what each
   option changes, and your pick with its reason, in plain words. The page shows it under the question.
 - When you spot a good future idea while working, log it with `T wish` instead of sidetracking active work.
+- **Keep talking in the thread.** Never answer the owner only through the tracker.
 - **Report before you end every turn that did work.** Set each task you touched to `done`, `waiting`
   or `paused`, or add a note. A task stays `working` only while something you started keeps running
   after your turn. With hooks installed, the end-of-turn hook sends you back once if you skipped it.

@@ -750,14 +750,14 @@ test("global hooks install cleanly across Claude, Codex, Grok, and AGY and respe
   add(tracker, "h1", "Claude task", { status: "working", thread: "s-claude" }, env);
   applyAction(tracker, { type: "pause", id: "h1" }, env);
   assert.match(runHook([], root, { cwd: root, session_id: "s-claude", hook_event_name: "UserPromptSubmit" }), /action pause h1/);
-  assert.equal(runHook([], root, { cwd: root, session_id: "s-claude", hook_event_name: "UserPromptSubmit" }), "");
+  assert.doesNotMatch(runHook([], root, { cwd: root, session_id: "s-claude", hook_event_name: "UserPromptSubmit" }), /action pause/);
 
   // Codex: JSON hookSpecificOutput.additionalContext exact-once.
   add(tracker, "h2", "Codex task", { status: "working", thread: "s-codex" }, env);
   applyAction(tracker, { type: "pause", id: "h2" }, env);
   const codexOut = JSON.parse(runHook(["--agent", "codex"], root, { cwd: root, session_id: "s-codex", hook_event_name: "UserPromptSubmit" }));
   assert.match(codexOut.hookSpecificOutput.additionalContext, /action pause h2/);
-  assert.equal(runHook(["--agent", "codex"], root, { cwd: root, session_id: "s-codex", hook_event_name: "UserPromptSubmit" }), "");
+  assert.doesNotMatch(runHook(["--agent", "codex"], root, { cwd: root, session_id: "s-codex", hook_event_name: "UserPromptSubmit" }), /action pause/);
 
   // Grok: MUST NOT drain on UserPromptSubmit (stdout discarded by Grok); drains on PostToolUse into JSON additionalContext!
   add(tracker, "h3", "Grok task", { status: "working", thread: "s-grok" }, env);
@@ -997,7 +997,7 @@ test("end of turn sends an agent back once when it worked without reporting", ()
   add(tracker, "builder", "Builder booleans", { status: "working" }, env);
 
   // A turn that only talks or reads may stop freely.
-  runHook({ hook_event_name: "UserPromptSubmit", prompt: "hi" });
+  assert.match(runHook({ hook_event_name: "UserPromptSubmit", prompt: "hi" }), /keep replying in this chat/);
   assert.equal(stop(), "");
   runHook({ hook_event_name: "UserPromptSubmit", prompt: "look" });
   runHook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "a.js" } });
