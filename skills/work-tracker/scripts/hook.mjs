@@ -148,6 +148,26 @@ function pruneTurns(env) {
   }
 }
 
+// Shell commands that only look around (ls, grep, git status, lsof...) are not work to report.
+const LOOK_CMDS = new Set(["ls", "cat", "head", "tail", "grep", "rg", "find", "sed", "awk", "wc", "stat", "file", "lsof",
+  "ps", "pwd", "echo", "printf", "which", "date", "du", "df", "tree", "jq", "less", "readlink", "realpath", "basename",
+  "dirname", "sort", "uniq", "cut", "tr", "diff", "strings", "test", "[", "true", "type", "env", "uname", "whoami", "cd"]);
+const LOOK_GIT = /^(status|log|diff|show|branch|rev-parse|ls-files|remote|blame|grep|describe|config)$/;
+
+export function isLookOnly(rawArgs) {
+  let cmd = rawArgs?.command ?? rawArgs?.cmd;
+  if (Array.isArray(cmd)) cmd = cmd.at(-1);
+  if (typeof cmd !== "string" || !cmd.trim()) return false;
+  if (/(^|[^>&0-9])>(?!&)|\btee\b|\bsed\s+-i/.test(cmd.replace(/\d?>\s*\/dev\/null|2>&1/g, ""))) return false;
+  return cmd.split(/&&|\|\||;|\||\n/).every((part) => {
+    const words = part.trim().replace(/^((do|then|else)\s+)+/, "").replace(/^(\w+=\S*\s+)+/, "").split(/\s+/).filter(Boolean);
+    if (!words.length || /^(for|done|fi|esac)$/.test(words[0])) return true;
+    const head = path.basename(words[0]);
+    if (head === "git") return LOOK_GIT.test(words.find((w, i) => i > 0 && !w.startsWith("-")) || "");
+    return LOOK_CMDS.has(head);
+  });
+}
+
 export function recordTurn(key, eventName, { kind, rawArgs }, env = process.env) {
   if (eventName === "UserPromptSubmit") {
     pruneTurns(env);
@@ -158,7 +178,7 @@ export function recordTurn(key, eventName, { kind, rawArgs }, env = process.env)
   const turn = readTurn(key, env) || { start: new Date().toISOString(), work: false, reported: false };
   const isReport = REPORT_RE.test(JSON.stringify(rawArgs || {}));
   const reported = turn.reported || isReport;
-  const work = turn.work || (!isReport && kind !== "read");
+  const work = turn.work || (!isReport && kind !== "read" && !isLookOnly(rawArgs));
   if (reported === turn.reported && work === turn.work) return;
   writeTurn(key, { ...turn, work, reported }, env);
 }
