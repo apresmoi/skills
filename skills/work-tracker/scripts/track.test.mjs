@@ -946,7 +946,7 @@ test("tracker page script parses cleanly and all skill files contain zero em das
   };
 
   // 1. First load: user switches to Arch (3D, Packages, 15m, scoped) and persists.
-  const first = runPersistence("http://127.0.0.1:47831/?repo=printer");
+  const first = runPersistence("http://127.0.0.1:7777/?repo=printer");
   assert.equal(first.ui.tab, "tree");
   first.setTab("arch");
   first.setArch({ archDim: "3d", archLevel: "packages", archWindow: 15, archSub: "issues", archScope: "packages/inkless" });
@@ -970,7 +970,7 @@ test("tracker page script parses cleanly and all skill files contain zero em das
   assert.equal(reloadedFile.ui.archDim, "3d");
 
   // 4. Explicit URL ?tab=wishlist overrides saved tab cleanly for independent browser tabs.
-  const secondTab = runPersistence("http://127.0.0.1:47831/?repo=printer&tab=wishlist");
+  const secondTab = runPersistence("http://127.0.0.1:7777/?repo=printer&tab=wishlist");
   assert.equal(secondTab.ui.tab, "wishlist");
 
   const files = [
