@@ -65,8 +65,13 @@ function canDeliverContext(agent, eventName) {
   return true;
 }
 
+const TURN_NOTE = "This project has a work tracker: update your tasks before your final reply, "
+  + "and keep replying in this chat as usual. The tracker is a copy, never the only place you answer.";
+
 function emitResponse(agent, eventName, lines) {
-  const text = lines.length ? `Tracker updates from owner:\n${lines.map((l) => `- ${l}`).join("\n")}` : "";
+  const owner = lines.length ? `Tracker updates from owner:\n${lines.map((l) => `- ${l}`).join("\n")}` : "";
+  const note = eventName === "UserPromptSubmit" && agent !== "agy" && agent !== "grok" ? TURN_NOTE : "";
+  const text = [note, owner].filter(Boolean).join("\n");
   if (agent === "agy") {
     if (!text) {
       console.log("{}");
@@ -200,6 +205,7 @@ export function stopReason(key, tracker, { stopActive = false, thread = null } =
     `Before you stop, update it with node ${TRACK}: \`set ID done|waiting|paused|working --note "..."\`, \`note ID "..."\`, or \`add ID "TITLE"\` for new work.`,
     `A task stays "working" only while something is still running after this turn.`,
     lines.length ? `Your open tasks:\n${lines.join("\n")}` : `You have no open tasks yet; add one for what you did.`,
+    `Then finish with your normal reply in this chat; the tracker never replaces it.`,
     `If nothing here is worth tracking, just finish again.`,
   ].join("\n");
 }
