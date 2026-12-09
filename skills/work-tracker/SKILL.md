@@ -175,6 +175,9 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 - Every `T ask` gets a `--desc` the owner can decide from with no other context: what it is, what each
   option changes, and your pick with its reason, in plain words. The page shows it under the question.
 - When you spot a good future idea while working, log it with `T wish` instead of sidetracking active work.
+- **Report before you end every turn that did work.** Set each task you touched to `done`, `waiting`
+  or `paused`, or add a note. A task stays `working` only while something you started keeps running
+  after your turn. With hooks installed, the end-of-turn hook sends you back once if you skipped it.
 - Check `T drain` at the start of a turn if no lifecycle hook is installed, and keep `T inbox` or `T watch` running in the background while waiting on owner answers.
 
 ## What the page shows

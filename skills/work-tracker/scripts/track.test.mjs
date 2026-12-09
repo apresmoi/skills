@@ -988,3 +988,33 @@ test("tracker page script parses cleanly and all skill files contain zero em das
     assert.equal(text.includes("\u2014"), false, `found em dash in ${path.basename(file)}`);
   }
 });
+
+test("end of turn sends an agent back once when it worked without reporting", () => {
+  const runHook = (input, args = []) => execFileSync(process.execPath, [HOOK_BIN, ...args], {
+    cwd: root, env, input: JSON.stringify({ cwd: root, session_id: "turn1", ...input }), encoding: "utf8",
+  });
+  const stop = (extra = {}) => runHook({ hook_event_name: "Stop", ...extra });
+  add(tracker, "builder", "Builder booleans", { status: "working" }, env);
+
+  // A turn that only talks or reads may stop freely.
+  runHook({ hook_event_name: "UserPromptSubmit", prompt: "hi" });
+  assert.equal(stop(), "");
+  runHook({ hook_event_name: "UserPromptSubmit", prompt: "look" });
+  runHook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "a.js" } });
+  assert.equal(stop(), "");
+
+  // Work without a report is sent back once, naming the open tasks.
+  runHook({ hook_event_name: "UserPromptSubmit", prompt: "build" });
+  runHook({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "a.js" } });
+  const out = JSON.parse(stop());
+  assert.equal(out.decision, "block");
+  assert.match(out.reason, /builder \(working\): Builder booleans/);
+  assert.equal(stop({ stop_hook_active: true }), "");
+  assert.equal(stop(), "", "never nudges twice in one turn");
+
+  // Reporting through the tracker clears it, for Codex shell calls too.
+  runHook({ hook_event_name: "UserPromptSubmit", prompt: "more" }, ["--agent", "codex"]);
+  runHook({ hook_event_name: "PostToolUse", tool_name: "shell", tool_input: { command: ["bash", "-lc", "npm test"] } }, ["--agent", "codex"]);
+  runHook({ hook_event_name: "PostToolUse", tool_name: "shell", tool_input: { command: ["bash", "-lc", "node track.mjs set builder done"] } }, ["--agent", "codex"]);
+  assert.equal(runHook({ hook_event_name: "Stop" }, ["--agent", "codex"]), "");
+});
