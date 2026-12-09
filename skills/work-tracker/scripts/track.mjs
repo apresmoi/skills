@@ -67,6 +67,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, "..");
 const PAGE = path.join(SKILL_DIR, "assets", "index.html");
 const HUB_SCRIPT = path.join(HERE, "hub.mjs");
+// The page address people open; any name.localhost reaches this machine with no setup.
+const HUB_HOST = "http://tracker.localhost";
 const HOOK_SCRIPT = path.join(HERE, "hook.mjs");
 
 export function find(start) {
@@ -767,9 +769,9 @@ async function main() {
     const found = findTracker(process.cwd());
     if (found) {
       const { reg } = writeOfflineSnapshot(found);
-      console.log(`repo:     http://127.0.0.1:${hub.port}/?repo=${encodeURIComponent(reg.slug)}`);
+      console.log(`repo:     ${HUB_HOST}:${hub.port}/?repo=${encodeURIComponent(reg.slug)}`);
     }
-    console.log(`overview: http://127.0.0.1:${hub.port}/`);
+    console.log(`overview: ${HUB_HOST}:${hub.port}/`);
     return;
   }
 
@@ -777,7 +779,7 @@ async function main() {
     const hub = await ensureHub();
     const { tracker, fresh, ignored, slug } = init(process.cwd(), values.name, process.env, values.about);
     console.log(`${fresh ? "started" : "refreshed"} ${path.join(tracker, "index.html")}`);
-    if (hub) console.log(`live hub: http://127.0.0.1:${hub.port}/?repo=${encodeURIComponent(slug)}`);
+    if (hub) console.log(`live hub: ${HUB_HOST}:${hub.port}/?repo=${encodeURIComponent(slug)}`);
     console.log(ignored ? "ignored through .git/info/exclude" : "not a git repo, nothing to ignore");
     return;
   }
