@@ -660,9 +660,18 @@ if (args[0] === "thread" && args[1] === "list") {
     assert.equal(tList.threads.length, 2);
     assert.equal(tList.active.threadId, "t3-active");
 
+    // 7. "Ask agent about them" sends every item that needs the owner to one thread in one message.
+    add(reg.tracker, "t2", "Pick a name", { status: "waiting", ask: "Which name?" }, dispEnv);
+    const r7 = await post({ action: { type: "check", ids: ["t1", "t2"] } });
+    assert.equal(r7.dispatched?.mode, "sent");
+    assert.equal(r7.dispatched?.threadId, "t3-existing");
+    assert.deepEqual(drain(reg.tracker, { all: true, env: dispEnv }).filter((l) => /action check/.test(l)), [], "both checks are acked by the one send");
+    assert.match((await post({ action: { type: "check", ids: [] } })).error, /nothing to check/);
+
     const calls = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const actionCalls = calls.filter((c) => c.args[1] !== "list");
-    assert.equal(actionCalls.length, 3, "expected 3 T3 action calls (2 sends + 1 explicit start, deduped repeat, skipped arch-wish)");
+    assert.equal(actionCalls.length, 4, "expected 4 T3 action calls (3 sends + 1 explicit start, deduped repeat, skipped arch-wish)");
+    assert.match(actionCalls[3].args.at(-1), /check t1: Active task \(no update in a while\)[\s\S]*check t2: Pick a name \(asks "Which name\?"\)/);
     assert.equal(actionCalls[0].args[1], "send");
     assert.equal(actionCalls[0].args[3], "t3-active");
     assert.match(actionCalls[0].args.at(-1), /Target: src\/core/);

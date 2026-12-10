@@ -673,6 +673,29 @@ export function recordAction(tracker, action, { env = process.env, cache = null,
     return { actionIds: type === "fact-challenge" ? [actionId] : [], lines };
   }
 
+  // One click asks an agent to check every item that needs the owner's eye; any session may pick it up.
+  if (type === "check") {
+    const ids = [...new Set(Array.isArray(action.ids) ? action.ids : [])];
+    if (!ids.length) refuse("nothing to check");
+    const rows = ids.map((each) => {
+      const task = store.tasks.get(each);
+      if (!task) refuse(`unknown item \`${each}\``);
+      const why = task.ask ? `asks "${task.ask}"` : task.status === "working" ? "no update in a while" : `is ${task.status}`;
+      return { task, why };
+    });
+    const ask = noteText ? ` Owner adds: ${noteText}` : "";
+    const actionIds = [];
+    const lines = rows.map(({ task, why }) => {
+      const checkId = `act-${crypto.randomBytes(4).toString("hex")}`;
+      const summary = `action check ${task.id}: ${task.title} (${why}) -> check its real state, update the tracker, and say in chat where it stands.${ask}`;
+      appendRawEvent(tracker, { id: task.id, actionId: checkId, steer: { type, ...(noteText ? { text: noteText } : {}) }, summary }, env);
+      actionIds.push(checkId);
+      return summary;
+    });
+    writeOfflineSnapshot(tracker, { env, cache, hub });
+    return { actionIds, lines };
+  }
+
   const item = store.tasks.get(id);
   if (!item) refuse(`unknown item \`${id}\``);
   const base = {

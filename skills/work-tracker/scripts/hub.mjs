@@ -513,6 +513,18 @@ async function dispatchToT3(entry, sent, result) {
       return finish(await deliverToT3(bin, repoRoot, { explicitTarget, title, prompt }), `arch-${isDiscuss ? "discuss" : "fix"}`);
     }
 
+    if (a.type === "check") {
+      const threads = (a.ids || []).map((each) => entry.cache.tasks.get(each)?.thread).filter(Boolean);
+      const top = threads.sort((x, y) => threads.filter((t) => t === y).length - threads.filter((t) => t === x).length)[0];
+      return finish(await deliverToT3(bin, repoRoot, {
+        preferredThread: top || null,
+        explicitTarget,
+        title: `Check ${result.lines.length} item${result.lines.length === 1 ? "" : "s"} that need the owner`,
+        prompt: `Work tracker update from owner: please check each of these and reply in chat with one line each.\n${result.lines.map((l) => `- ${l}`).join("\n")}`,
+        allowStart: true,
+      }), "check");
+    }
+
     if (a.type === "discuss") {
       const item = entry.cache.tasks.get(a.id);
       const title = `Discuss: ${item?.title || a.id}`.slice(0, 80);
@@ -550,7 +562,7 @@ async function dispatchToT3(entry, sent, result) {
 function dedupeKeyFor(slug, sent) {
   if (sent.action) {
     const a = sent.action;
-    return `${slug}|act|${a.type}|${a.mode || ""}|${a.id || a.fact || ""}|${a.target || ""}|${(a.text || "").trim()}|${a.factType || ""}`;
+    return `${slug}|act|${a.type}|${a.mode || ""}|${a.id || a.fact || (a.ids || []).join(",")}|${a.target || ""}|${(a.text || "").trim()}|${a.factType || ""}`;
   }
   if (Array.isArray(sent.answers)) {
     return `${slug}|ans|${JSON.stringify(sent.answers)}`;

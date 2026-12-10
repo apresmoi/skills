@@ -6855,13 +6855,20 @@ function render() {
       el("span", "stall-btns", pauseBtn, openBtn));
   };
 
+  const checkIds = [...stalled.map(({ task }) => task.id), ...asks.map((task) => task.id)];
+  const checkBtn = el("button", `act-btn${hubConnected ? "" : " off"}`, "Ask agent about them");
+  checkBtn.title = hubConnected ? "Send all of these to one agent to check and report back in chat" : "Hub offline; run track.mjs serve to enable";
+  checkBtn.onclick = () => sendAction({ type: "check", ids: checkIds }, `check ${checkIds.length} item${checkIds.length === 1 ? "" : "s"}`);
+
   const ask = asks.length || answered.length || stalled.length ? el("div", "ask",
     (asks.length || stalled.length) ? el("div", "ask-head-row",
       el("div", "head", `${GLYPH.waiting} ${alertsCount} needs your eye`),
-      open.length ? el("div", "steps",
-        open.length > 1 ? step("‹", at - 1, at === 0) : null,
-        el("span", "", `${at + 1} of ${open.length}`),
-        open.length > 1 ? step("›", at + 1, at === open.length - 1) : null) : null) : null,
+      el("span", "stall-btns",
+        open.length ? el("div", "steps",
+          open.length > 1 ? step("‹", at - 1, at === 0) : null,
+          el("span", "", `${at + 1} of ${open.length}`),
+          open.length > 1 ? step("›", at + 1, at === open.length - 1) : null) : null,
+        checkBtn)) : null,
     ...stalled.map(stallRow),
     ...asks.filter((task) => !task.ask).map(jumpLine),
     open.length ? question(open[at], context(open[at])) : null,
