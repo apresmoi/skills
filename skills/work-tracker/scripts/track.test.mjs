@@ -977,6 +977,7 @@ test("tracker page script parses cleanly and all skill files contain zero em das
 
   const files = [
     path.join(skillDir, "SKILL.md"),
+    path.join(skillDir, "REFERENCE.md"),
     path.join(skillDir, "assets", "index.html"),
     path.join(skillDir, "scripts", "arch.mjs"),
     path.join(skillDir, "scripts", "store.mjs"),
@@ -999,7 +1000,7 @@ test("end of turn sends an agent back once when it worked without reporting", ()
   add(tracker, "builder", "Builder booleans", { status: "working" }, env);
 
   // A turn that only talks or reads may stop freely.
-  assert.match(runHook({ hook_event_name: "UserPromptSubmit", prompt: "hi" }), /keep replying in this chat/);
+  assert.equal(runHook({ hook_event_name: "UserPromptSubmit", prompt: "hi" }), "", "no note on every prompt");
   assert.equal(stop(), "");
   runHook({ hook_event_name: "UserPromptSubmit", prompt: "look" });
   runHook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "a.js" } });
