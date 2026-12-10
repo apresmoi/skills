@@ -30,7 +30,7 @@ Statuses: `planned`, `next`, `working`, `paused`, `waiting`, `stopped`, `dropped
 
 - Report before you end a turn that did work: set each task you touched to `done`, `waiting` or
   `paused`, or add a note. `working` means something you started is still running after your turn.
-  The end-of-turn hook sends you back once if you skip this.
+  Do it before your final reply, never after it. If you skip it, the next prompt reminds you.
 - Mark `done` only after checking the result, with the proof in the note. Dropped or stopped: say why.
 - When a task's last branch closes, close the parent too and archive it.
 - Ids are short, lowercase, with dashes. Titles and notes are plain and short. No secrets.
