@@ -22,8 +22,10 @@ import {
   blockers,
   countWorktrees,
   detectHarness,
+  detectAgentName,
   detectThread,
   drainPending,
+  FACT_STATES,
   findTracker,
   hubVersion,
   isBlocked,
@@ -247,6 +249,51 @@ export function prune(tracker, id, fields = {}, env = process.env) {
   if (item.kind !== "wish") refuse(`\`${id}\` is a task, not a wish; use \`set ${id} dropped\``);
   const next = prepareFields(tracker, fields, tasks);
   append(tracker, { id, status: "pruned", ...next }, env);
+}
+
+function readFacts(tracker) {
+  const cache = new RepoCache(tracker);
+  cache.sync();
+  return cache.facts;
+}
+
+// Log or update a project fact. Every change is kept as a version with who made it and where.
+export function fact(tracker, id, text, fields = {}, env = process.env) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id || "")) refuse(`bad fact id: ${id}`);
+  const known = readFacts(tracker).get(id);
+  if (!known && !text) refuse(`fact \`${id}\` does not exist; give its text to log it`);
+  if (fields.state && !FACT_STATES.has(fields.state)) refuse(`unknown fact status: ${fields.state} (use active, challenged or dropped)`);
+  const event = {
+    fact: id,
+    ...(text ? { text } : {}),
+    ...(fields.type != null ? { type: fields.type } : {}),
+    ...(fields.source ? { source: fields.source } : {}),
+    ...(fields.state ? { state: fields.state } : (!known ? { state: "active" } : {})),
+    ...(fields.reason ? { reason: fields.reason } : {}),
+    by: "agent",
+    agent: fields.agent || detectAgentName(env) || undefined,
+    ...(fields.model ? { model: fields.model } : {}),
+  };
+  if (known && Object.keys(event).every((k) => ["fact", "by", "agent", "model"].includes(k))) refuse("nothing to change");
+  append(tracker, event, env);
+  return event;
+}
+
+export function showFacts(tracker, type = null) {
+  const facts = [...readFacts(tracker).values()].filter((f) => f.state !== "dropped" && (!type || f.type === type));
+  if (!facts.length) return "no facts yet";
+  const groups = new Map();
+  for (const f of facts) {
+    const k = f.type || "general";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(f);
+  }
+  const lines = [];
+  for (const [k, list] of groups) {
+    lines.push(`${k}:`);
+    for (const f of list) lines.push(`  ${f.state === "challenged" ? "?" : "-"} ${f.id}: ${f.text}${f.state === "challenged" ? ` (challenged: ${f.reason})` : ""}`);
+  }
+  return lines.join("\n");
 }
 
 // Move finished work off the Work tab into History. A task archives only when it and every branch under it are done or dropped.
@@ -702,6 +749,9 @@ const USAGE = `usage:
   track.mjs promote ID [--status S] [--parent ID] move a wishlist idea into the work tree
   track.mjs prune ID [--note TEXT]             discard a wishlist idea
   track.mjs archive [ID] [--note TEXT]         move finished work to History (no ID: all of it)
+  track.mjs fact ID ["TEXT"] [--type T] [--source S] [--status active|challenged|dropped] [--note WHY]
+                                               log or update a project fact (every version is kept)
+  track.mjs facts [--type T]                   print the live facts by type
   track.mjs drain [--thread ID] [--all]        claim and print queued clicks/answers exact-once
   track.mjs inbox [--thread ID] [--all]        wait for the owner's answers, print them, exit
   track.mjs watch [--thread ID] [--all]        wait for answers or steering clicks, print, exit
@@ -721,7 +771,7 @@ async function main() {
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise"]
+        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise", "type", "source"]
           .map((name) => [name, { type: "string" }]),
       ),
       all: { type: "boolean" },
@@ -858,6 +908,17 @@ async function main() {
     const rows = usage(tracker)?.rows ?? [];
     const sum = (kind) => rows.filter((row) => row.kind === kind).reduce((all, row) => all + row.input + row.output, 0);
     console.log(`agent sessions: ${rows.length} rows, main ${sum("main")} tokens, subagents ${sum("subagent")} tokens (cached reads not included)`);
+    return;
+  } else if (command === "fact" && (rest.length === 1 || rest.length === 2)) {
+    fact(tracker, rest[0], rest[1], {
+      type: values.type, source: values.source, state: values.status, reason: values.note,
+      agent: values.agent, model: values.model,
+    });
+    await ensureHub();
+    console.log(showFacts(tracker));
+    return;
+  } else if (command === "facts" && !rest.length) {
+    console.log(showFacts(tracker, values.type));
     return;
   } else if (command === "show") {
     mutated = false;

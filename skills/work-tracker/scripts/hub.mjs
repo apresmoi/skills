@@ -489,6 +489,18 @@ async function dispatchToT3(entry, sent, result) {
   if (sent.action) {
     const a = sent.action;
     if (a.type === "arch-wish" || a.type === "promote" || a.type === "prune") return { dispatched: null, error: null };
+    if (String(a.type || "").startsWith("fact-")) {
+      if (a.type !== "fact-challenge") return { dispatched: null, error: null };
+      const fact = entry.cache.facts.get(a.fact);
+      const logger = fact && [...fact.versions].reverse().find((v) => v.thread && v.by !== "owner");
+      return finish(await deliverToT3(bin, repoRoot, {
+        preferredThread: logger?.thread || null,
+        explicitTarget,
+        title: `Check fact: ${fact?.text || a.fact}`.slice(0, 80),
+        prompt: `Work tracker update from owner:\n- ${result.lines[0]}`,
+        allowStart: true,
+      }), a.type);
+    }
 
     if (a.type === "arch") {
       const isDiscuss = a.mode === "discuss";
@@ -538,7 +550,7 @@ async function dispatchToT3(entry, sent, result) {
 function dedupeKeyFor(slug, sent) {
   if (sent.action) {
     const a = sent.action;
-    return `${slug}|act|${a.type}|${a.mode || ""}|${a.id || ""}|${a.target || ""}|${(a.text || "").trim()}`;
+    return `${slug}|act|${a.type}|${a.mode || ""}|${a.id || a.fact || ""}|${a.target || ""}|${(a.text || "").trim()}|${a.factType || ""}`;
   }
   if (Array.isArray(sent.answers)) {
     return `${slug}|ans|${JSON.stringify(sent.answers)}`;

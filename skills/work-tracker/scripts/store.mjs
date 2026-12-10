@@ -81,6 +81,34 @@ export function detectHarness(env = process.env) {
   return null;
 }
 
+export function detectAgentName(env = process.env) {
+  if (env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT) return "claude";
+  if (env.CODEX_THREAD_ID || env.CODEX_SANDBOX || env.CODEX_CI) return "codex";
+  if (env.GROK_SESSION_ID || env.GROK_HOOK_EVENT) return "grok";
+  if (env.ANTIGRAVITY_CONVERSATION_ID) return "agy";
+  return null;
+}
+
+export const FACT_STATES = new Set(["active", "challenged", "dropped"]);
+const FACT_FIELDS = ["text", "type", "source", "state"];
+const FACT_WHO = ["by", "thread", "agent", "model", "reason", "restore"];
+
+// One fact plus every version of it, so any edit can be traced and undone.
+export function applyFact(facts, event) {
+  let fact = facts.get(event.fact);
+  if (!fact) {
+    fact = { id: event.fact, text: "", type: "", source: "", state: "active", created: event.ts, versions: [] };
+    facts.set(event.fact, fact);
+  }
+  const version = { ts: event.ts };
+  for (const k of [...FACT_FIELDS, ...FACT_WHO]) if (event[k] != null && event[k] !== "") version[k] = event[k];
+  for (const k of FACT_FIELDS) if (event[k] != null) fact[k] = event[k];
+  if (event.state) fact.reason = event.state === "active" ? "" : (event.reason || "");
+  fact.updated = event.ts;
+  fact.versions.push(version);
+  return fact;
+}
+
 export function detectThread(env = process.env) {
   return env.T3CODE_THREAD_ID
     || env.CODEX_THREAD_ID
@@ -305,6 +333,7 @@ export class RepoCache {
     this.about = "";
     this.harness = null;
     this.tasks = new Map();
+    this.facts = new Map();
     this.spend = {};
     this.budgets = {};
     this.worktreeLimit = WORKTREE_LIMIT;
@@ -331,7 +360,7 @@ export class RepoCache {
         actionId: event.actionId,
         kind: event.steer ? "action" : "answer",
         ts: event.ts,
-        id: event.id,
+        id: event.id ?? (event.fact ? `fact:${event.fact}` : undefined),
         thread: event.targetThread ?? null,
         steer: event.steer ?? null,
         answer: event.answer ?? null,
@@ -381,12 +410,13 @@ export class RepoCache {
       task.log.push(compactLog);
       if (task.log.length > this.maxTaskLog) task.log.shift();
     }
+    if (event.fact) applyFact(this.facts, event);
     this.pushRecent(index, event);
   }
 
   pushRecent(index, event) {
     const row = { index, ts: event.ts };
-    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived"]) {
+    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived", "fact", "text", "type", "state", "by", "reason"]) {
       if (event[k] != null) row[k] = event[k];
     }
     this.recentEvents.push(row);
@@ -442,6 +472,7 @@ export class RepoCache {
       historyStart,
       historyHasMore: historyStart > 0,
       items,
+      facts: [...this.facts.values()],
       spend: this.spend,
       budgets: this.budgets,
       pending,
@@ -497,6 +528,8 @@ export class RepoCache {
       working: working.length,
       waiting: waiting.length,
       stalled: stalled.length,
+      facts: [...this.facts.values()].filter((f) => f.state !== "dropped").length,
+      challengedFacts: [...this.facts.values()].filter((f) => f.state === "challenged").length,
       blocked: blocked.length,
       done,
       total: leaves.length,
@@ -524,7 +557,7 @@ export function readEventsPage(tracker, { before = Infinity, limit = 100 } = {})
 export function appendRawEvent(tracker, fields, env = process.env) {
   const event = { ts: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
   // Only stamp agent thread on non-click task events so owner clicks never overwrite task.thread.
-  const thread = fields.id && !fields.actionId && !fields.ack && fields.thread === undefined ? detectThread(env) : undefined;
+  const thread = (fields.id || fields.fact) && !fields.actionId && !fields.ack && fields.by !== "owner" && fields.thread === undefined ? detectThread(env) : undefined;
   for (const [key, value] of Object.entries(fields)) if (value != null) event[key] = value;
   if (thread) event.thread = thread;
   fs.appendFileSync(path.join(tracker, "events.jsonl"), `${JSON.stringify(event)}\n`);
@@ -634,6 +667,12 @@ export function recordAction(tracker, action, { env = process.env, cache = null,
     return { actionIds: [actionId], lines: [summary] };
   }
 
+  if (String(type || "").startsWith("fact-")) {
+    const lines = recordFactAction(tracker, store, action, actionId, env);
+    writeOfflineSnapshot(tracker, { env, cache, hub });
+    return { actionIds: type === "fact-challenge" ? [actionId] : [], lines };
+  }
+
   const item = store.tasks.get(id);
   if (!item) refuse(`unknown item \`${id}\``);
   const base = {
@@ -686,6 +725,54 @@ export function recordAction(tracker, action, { env = process.env, cache = null,
   appendRawEvent(tracker, { ...base, ...patch, summary }, env);
   writeOfflineSnapshot(tracker, { env, cache, hub });
   return { actionIds: [actionId], lines: [summary] };
+}
+
+// The owner edits, drops, restores and adds facts directly; a challenge also goes to the agent that logged it.
+function recordFactAction(tracker, store, action, actionId, env) {
+  const { type } = action;
+  const text = typeof action.text === "string" ? action.text.trim() : "";
+  const factType = typeof action.factType === "string" ? action.factType.trim() : undefined;
+  if (type === "fact-add") {
+    if (!text) refuse("a fact needs text");
+    const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || actionId.slice(4);
+    let id = slug;
+    for (let i = 2; store.facts.has(id); i++) id = `${slug}-${i}`;
+    appendRawEvent(tracker, { fact: id, text, type: factType || "", state: "active", by: "owner", source: "owner" }, env);
+    return [`fact ${id} added`];
+  }
+  const fact = store.facts.get(action.fact);
+  if (!fact) refuse(`unknown fact \`${action.fact}\``);
+  const id = fact.id;
+  if (type === "fact-edit") {
+    if (!text && factType == null) refuse("nothing to change");
+    appendRawEvent(tracker, {
+      fact: id, by: "owner",
+      ...(text && text !== fact.text ? { text } : {}),
+      ...(factType != null && factType !== fact.type ? { type: factType } : {}),
+      ...(action.restore ? { restore: action.restore, reason: `restored the version from ${action.restore}` } : {}),
+    }, env);
+    return [`fact ${id} edited`];
+  }
+  if (type === "fact-drop") {
+    appendRawEvent(tracker, { fact: id, state: "dropped", by: "owner", reason: text || "dropped by owner" }, env);
+    return [`fact ${id} dropped`];
+  }
+  if (type === "fact-keep") {
+    appendRawEvent(tracker, { fact: id, state: "active", by: "owner", reason: text || "kept by owner" }, env);
+    return [`fact ${id} kept`];
+  }
+  if (type === "fact-challenge") {
+    if (!text) refuse("say why you doubt it");
+    const logger = [...fact.versions].reverse().find((v) => v.thread && v.by !== "owner");
+    const summary = `action fact-challenge ${id}: "${fact.text}" -> owner doubts this fact: ${text}. `
+      + `Check it, then confirm it (track.mjs fact ${id} --status active --note "evidence") or fix it (track.mjs fact ${id} "corrected text").`;
+    appendRawEvent(tracker, {
+      fact: id, state: "challenged", by: "owner", reason: text,
+      actionId, targetThread: logger?.thread ?? undefined, steer: { type, text }, summary,
+    }, env);
+    return [summary];
+  }
+  refuse(`unknown action: ${type}`);
 }
 
 function withDrainLock(tracker, fn) {
