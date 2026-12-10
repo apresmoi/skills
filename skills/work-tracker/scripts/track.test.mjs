@@ -52,6 +52,8 @@ import {
   usage,
   wakeAt,
   wish,
+  fact,
+  showFacts,
 } from "./track.mjs";
 
 const TRACK_BIN = new URL("./track.mjs", import.meta.url).pathname;
@@ -1027,4 +1029,40 @@ test("only shell commands that change things count as work", async () => {
   }
   for (const c of ["npm test", "git commit -m x", "echo hi > a.txt", "sed -i '' s/a/b/ f", "rm -rf x", "for f in *; do rm $f; done"]) assert.equal(isLookOnly({ command: c }), false, c);
   assert.equal(isLookOnly({ command: ["bash", "-lc", "cat a"] }), true);
+});
+
+test("facts keep every version with who logged them, and a challenge goes back to that agent", () => {
+  const agentEnv = { ...env, T3CODE_THREAD_ID: "th-1", CLAUDECODE: "1" };
+  fact(tracker, "spp", "SPP runs on RFCOMM channel 1", { type: "hardware", source: "native check", model: "claude-opus" }, agentEnv);
+  fact(tracker, "spp", "SPP runs on RFCOMM channel 2", {}, agentEnv);
+  assert.throws(() => fact(tracker, "missing", undefined, {}, agentEnv), /does not exist/);
+  assert.throws(() => fact(tracker, "spp", undefined, {}, agentEnv), /nothing to change/);
+
+  let f = (() => { const c = new RepoCache(tracker); c.sync(); return c.facts.get("spp"); })();
+  assert.equal(f.text, "SPP runs on RFCOMM channel 2");
+  assert.equal(f.type, "hardware");
+  assert.deepEqual(f.versions.map((v) => [v.thread, v.agent, v.by]), [["th-1", "claude", "agent"], ["th-1", "claude", "agent"]]);
+  assert.equal(f.versions[0].model, "claude-opus");
+
+  // The owner challenges it: the fact turns challenged and a queued note goes to the logging thread.
+  applyAction(tracker, { type: "fact-challenge", fact: "spp", text: "the phone uses channel 1" }, agentEnv);
+  const lines = drain(tracker, { thread: "th-1", env });
+  assert.match(lines.join("\n"), /fact-challenge spp: .*channel 1.*track\.mjs fact spp/);
+
+  // The owner restores the first version; owner edits never take the agent's thread.
+  const first = f.versions[0];
+  applyAction(tracker, { type: "fact-edit", fact: "spp", text: first.text, restore: first.ts }, agentEnv);
+  fact(tracker, "spp", undefined, { state: "active", reason: "checked on hardware" }, agentEnv);
+  f = (() => { const c = new RepoCache(tracker); c.sync(); return c.facts.get("spp"); })();
+  assert.equal(f.text, "SPP runs on RFCOMM channel 1");
+  assert.equal(f.state, "active");
+  const restored = f.versions.find((v) => v.restore);
+  assert.equal(restored.by, "owner");
+  assert.equal(restored.thread, undefined);
+  assert.match(showFacts(tracker), /hardware:\n  - spp: SPP runs on RFCOMM channel 1/);
+
+  applyAction(tracker, { type: "fact-add", text: "Labels are 48 mm wide", factType: "my-notes" }, env);
+  applyAction(tracker, { type: "fact-drop", fact: "spp" }, env);
+  assert.doesNotMatch(showFacts(tracker), /spp/);
+  assert.match(showFacts(tracker, "my-notes"), /labels-are-48-mm-wide/);
 });

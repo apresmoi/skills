@@ -290,6 +290,28 @@
     color: var(--mute);
     margin-bottom: 8px;
   }
+  .fact-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .fact-chip {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--mute);
+    border: 1px solid var(--border);
+  }
+  .fact-chip.on { background: var(--next-bg); color: var(--next); border-color: transparent; }
+  .fact-add { margin-left: auto; }
+  .fact-form { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+  .fact-form textarea.nudge-input { min-height: 54px; resize: vertical; font: inherit; }
+  .fact-form .fact-form-row { display: flex; gap: 6px; align-items: center; }
+  .fact-who { display: inline-flex; align-items: center; gap: 4px; }
+  .fact-thread { color: var(--mute); text-decoration: underline dotted; }
+  .fact-versions { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .fact-version { font-size: 11.5px; border-left: 2px solid var(--border); padding: 2px 0 2px 8px; }
+  .fact-version.now { border-left-color: var(--working); }
+  .fact-version .v-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--mute); }
+  .fact-version .v-text { margin-top: 2px; }
   .calm-bar {
     margin: 10px 0 2px;
     padding: 7px 11px;
@@ -2028,6 +2050,7 @@
     <button data-tab="map">Flow</button>
     <button data-tab="arch" id="tab-arch">Arch</button>
     <button data-tab="wishlist" id="tab-wishlist">Wishlist</button>
+    <button data-tab="facts" id="tab-facts">Facts</button>
     <button data-tab="history">History</button>
     <button data-tab="spending">Spending</button>
     <input id="search" type="search" placeholder="/ search" autocomplete="off" spellcheck="false">
@@ -2072,7 +2095,7 @@ const HARNESS_SKIN = { "t3-code": "t3-code", cursor: "cursor", vscode: "vscode",
 const HARNESS_LABEL = { "t3-code": "T3 Code", cursor: "Cursor", vscode: "VS Code", claude: "Claude", codex: "Codex" };
 const SKIN_KEY = "work-tracker-skin";
 const UI_STATE_KEY = "work-tracker-ui-v1";
-const VALID_TABS = new Set(["tree", "map", "arch", "wishlist", "history", "spending"]);
+const VALID_TABS = new Set(["tree", "map", "arch", "wishlist", "facts", "history", "spending"]);
 const VALID_ARCH_SUB = new Set(["graph", "tree", "issues"]);
 const VALID_ARCH_LEVEL = new Set(["packages", "subsystems", "files"]);
 const VALID_ARCH_DIM = new Set(["2d", "3d"]);
@@ -2089,7 +2112,7 @@ const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 const ui = {
   viewMode: "repo", tab: "tree", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
   said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, showArchived: false, mapPick: null, wishPruned: false,
-  nudgeId: null, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
+  nudgeId: null, factsOpen: new Set(), factType: "", factForm: null, factsDropped: false, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
   archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", arch3dMode: "rotate", archEdges: "all", archSpin: false, archUnlinked: false,
   archScope: "", archPick: null, archClusterFilter: "", archDirs: new Set(), archLoading: false, archNoteTarget: null,
@@ -2442,6 +2465,7 @@ function parseState(payload) {
     }
     return {
       tasks, roots, wishes,
+      facts: Array.isArray(payload.facts) ? payload.facts : [],
       spend: payload.spend || {},
       budgets: payload.budgets || {},
       pending, pendingByTask,
@@ -2457,6 +2481,7 @@ function parseState(payload) {
   const folded = fold(payload.events || []);
   return {
     ...folded,
+    facts: foldFacts(payload.events || []),
     pending: [],
     pendingByTask: new Map(),
     recentEvents: (payload.events || []).map((ev, index) => ({ index, ...ev })),
@@ -2639,7 +2664,8 @@ async function sendAction(action, label) {
   if (ui.sending) return;
   const showToast = (msg, link = "") => { ui.toast = msg; ui.toastLink = link; ui.sending = false; render(); };
   ui.sending = true;
-  const triggersAgent = !["arch-wish", "promote", "prune"].includes(action?.type);
+  const triggersAgent = !["arch-wish", "promote", "prune"].includes(action?.type)
+    && !(/^fact-/.test(action?.type || "") && action.type !== "fact-challenge");
   ui.toast = triggersAgent ? `Triggering agent: ${label}...` : `Saving: ${label}...`;
   ui.toastLink = "";
   render();
@@ -2973,7 +2999,213 @@ function renderWishlist(wishes, tasks) {
   return [intro, items.length ? el("ul", "roots", ...items) : el("div", "empty", "No wishlist ideas yet.")];
 }
 
+// Facts: what the project knows, who logged each one and where, and every version of it.
+// Mirrors applyFact in store.mjs for offline pages that fold raw events.
+function foldFacts(events) {
+  const facts = new Map();
+  for (const event of events) {
+    if (!event.fact) continue;
+    let fact = facts.get(event.fact);
+    if (!fact) {
+      fact = { id: event.fact, text: "", type: "", source: "", state: "active", created: event.ts, versions: [] };
+      facts.set(event.fact, fact);
+    }
+    const version = { ts: event.ts };
+    for (const k of ["text", "type", "source", "state", "by", "thread", "agent", "model", "reason", "restore"]) {
+      if (event[k] != null && event[k] !== "") version[k] = event[k];
+    }
+    for (const k of ["text", "type", "source", "state"]) if (event[k] != null) fact[k] = event[k];
+    if (event.state) fact.reason = event.state === "active" ? "" : (event.reason || "");
+    fact.updated = event.ts;
+    fact.versions.push(version);
+  }
+  return [...facts.values()];
+}
+
+function factStory(event) {
+  const who = event.by === "owner" ? "you" : (event.agent || "agent");
+  if (event.state === "challenged") return `fact challenged by ${who}: ${event.reason || ""}`;
+  if (event.state === "dropped") return `fact dropped by ${who}${event.reason ? `: ${event.reason}` : ""}`;
+  if (event.restore) return `fact restored by ${who}: ${event.text || ""}`;
+  if (event.text) return `fact ${event.state === "active" && !event.restore ? "logged" : "set"} by ${who}: ${event.text}`;
+  if (event.state === "active") return `fact confirmed by ${who}${event.reason ? `: ${event.reason}` : ""}`;
+  if (event.type != null) return `fact filed under ${event.type || "general"} by ${who}`;
+  return `fact ${event.fact} updated by ${who}`;
+}
+
+function factWho(version) {
+  if (!version) return null;
+  if (version.by === "owner") return el("span", "fact-who", "you");
+  return el("span", "fact-who", version.model ? badge(version.model) : el("span", "", version.agent || "agent"));
+}
+
+function threadRef(id) {
+  if (!id) return null;
+  const known = repoThreads.find((t) => t.threadId === id);
+  const label = known ? clip(known.title, 32) : `thread ${id.slice(0, 8)}`;
+  const node = el(known?.link ? "a" : "span", "fact-thread", label);
+  node.title = id;
+  if (known?.link) {
+    node.href = known.link;
+    node.target = "_blank";
+    node.rel = "noopener";
+  }
+  node.onclick = (event) => event.stopPropagation();
+  return node;
+}
+
+function factTypes(facts) {
+  return [...new Set(facts.map((f) => f.type).filter(Boolean))].sort();
+}
+
+function factForm({ id, text = "", type = "", placeholder, submit, onSave, types }) {
+  const area = el("textarea", "nudge-input");
+  area.value = text;
+  area.placeholder = placeholder;
+  const typeInput = el("input", "nudge-input");
+  typeInput.value = type;
+  typeInput.placeholder = "type, e.g. architecture (new types are fine)";
+  const list = el("datalist", "", ...types.map((t) => { const o = el("option", ""); o.value = t; return o; }));
+  list.id = `fact-types-${id}`;
+  typeInput.setAttribute("list", list.id);
+  const save = el("button", "act-btn primary", submit);
+  const cancel = el("button", "act-btn", "Cancel");
+  save.onclick = (event) => { event.stopPropagation(); if (area.value.trim()) onSave(area.value.trim(), typeInput.value.trim()); };
+  cancel.onclick = (event) => { event.stopPropagation(); ui.factForm = null; render(); };
+  for (const input of [area, typeInput]) {
+    input.onclick = (event) => event.stopPropagation();
+    input.onkeydown = (event) => {
+      event.stopPropagation();
+      if (event.key === "Escape") { ui.factForm = null; render(); }
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey || input === typeInput)) save.click();
+    };
+  }
+  setTimeout(() => area.focus(), 0);
+  return el("div", "fact-form", area, el("div", "fact-form-row", typeInput, list, save, cancel));
+}
+
+function reasonForm(id, placeholder, submit, onSave) {
+  const input = el("input", "nudge-input");
+  input.placeholder = placeholder;
+  const send = el("button", "act-btn primary", submit);
+  send.onclick = (event) => { event.stopPropagation(); if (input.value.trim()) onSave(input.value.trim()); };
+  input.onclick = (event) => event.stopPropagation();
+  input.onkeydown = (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") send.click();
+    if (event.key === "Escape") { ui.factForm = null; render(); }
+  };
+  setTimeout(() => input.focus(), 0);
+  return el("div", "nudge-row", input, send);
+}
+
+function factDetail(f, types) {
+  const online = hubConnected && Boolean(activeSlug);
+  const mk = (label, onClick, primary = false) => {
+    const btn = el("button", `act-btn${primary ? " primary" : ""}${online ? "" : " off"}`, label);
+    btn.title = online ? label : "Hub offline; run track.mjs serve to enable";
+    btn.onclick = (event) => { event.stopPropagation(); if (online) onClick(); };
+    return btn;
+  };
+  const form = (mode) => () => { ui.factForm = ui.factForm?.id === f.id && ui.factForm.mode === mode ? null : { id: f.id, mode }; render(); };
+  const send = (action, label) => { ui.factForm = null; sendAction({ ...action, fact: f.id }, label); };
+  const buttons = f.state === "dropped"
+    ? [mk("Bring back", () => send({ type: "fact-keep" }, "fact brought back"), true)]
+    : [
+      mk("Challenge...", form("challenge"), true),
+      mk("Edit...", form("edit")),
+      f.state === "challenged" ? mk("It's right", () => send({ type: "fact-keep" }, "fact kept")) : null,
+      mk("Drop", () => send({ type: "fact-drop" }, "fact dropped")),
+    ];
+  const box = el("div", "detail", el("div", "act-bar", ...buttons.filter(Boolean)));
+  if (ui.factForm?.id === f.id && ui.factForm.mode === "edit") {
+    box.append(factForm({ id: f.id, text: f.text, type: f.type, types, placeholder: "The fact, in one plain sentence", submit: "Save",
+      onSave: (text, type) => send({ type: "fact-edit", text, factType: type }, "fact edited") }));
+  }
+  if (ui.factForm?.id === f.id && ui.factForm.mode === "challenge") {
+    box.append(reasonForm(f.id, "Why do you doubt it? The agent that logged it will check (Enter to send)", "Send",
+      (text) => send({ type: "fact-challenge", text }, "challenged a fact")));
+  }
+  if (f.source) box.append(el("div", "kv", el("span", "", "source"), el("span", "", f.source)));
+  box.append(el("div", "kv", el("span", "", "id"), el("span", "", f.id)));
+  const versions = [...f.versions].reverse().map((v, place) => {
+    const head = el("div", "v-head", el("time", "", when(v.ts)), factWho(v), threadRef(v.thread),
+      v.state ? el("span", "", v.state === "active" && !v.text ? "confirmed" : v.state) : null,
+      v.type != null && v.type !== "" ? el("span", "wish-tag", v.type) : null);
+    const restore = v.text && v.text !== f.text && f.state !== "dropped"
+      ? mk("Restore", () => send({ type: "fact-edit", text: v.text, restore: v.ts }, "restored an older version"))
+      : null;
+    if (restore) head.append(restore);
+    return el("li", `fact-version${place === 0 ? " now" : ""}`, head,
+      v.text ? el("div", "v-text", v.text) : null,
+      v.reason ? el("div", "mute", v.reason) : null);
+  });
+  box.append(el("div", "mute", `History (${f.versions.length})`), el("ul", "fact-versions", ...versions));
+  return box;
+}
+
+function factCard(f, types) {
+  const origin = f.versions.find((v) => v.by !== "owner") || f.versions[0];
+  const queued = Boolean(state?.pendingByTask?.has(`fact:${f.id}`));
+  const pill = f.state === "challenged"
+    ? el("span", "pill s-waiting", queued ? "challenged, queued for agent" : "challenged")
+    : (f.state === "dropped" ? el("span", "pill s-dropped", "dropped") : null);
+  const top = el("div", "node-top",
+    el("div", "title-wrap", el("span", "dot", f.state === "challenged" ? "?" : (f.state === "dropped" ? "✕" : "•")), el("span", "title", f.text)),
+    el("span", "node-right", f.type ? el("span", "wish-tag", f.type) : null, pill));
+  const body = f.state === "challenged" && f.reason ? el("div", "node-body", el("div", "node-note", `Doubt: ${f.reason}`)) : null;
+  const metaBits = [factWho(origin), threadRef(origin?.thread), el("span", "", dayLabel(f.created))];
+  if (f.versions.length > 1) metaBits.push(el("span", "", `${f.versions.length} versions`));
+  const node = el("div", "node", top, body, el("div", "node-meta", ...metaBits.filter(Boolean)));
+  node.onclick = () => toggle(ui.factsOpen, f.id);
+  const li = el("li", `card-li${f.state === "dropped" ? " closed gone" : ""}${f.state === "challenged" ? " asking" : ""}`, node);
+  if (ui.factsOpen.has(f.id)) li.append(factDetail(f, types));
+  return li;
+}
+
+function renderFacts(facts) {
+  const types = factTypes(facts);
+  const matches = (f) => !ui.query || [f.id, f.text, f.type, f.source, f.reason].join(" ").toLowerCase().includes(ui.query);
+  const inType = (f) => !ui.factType || f.type === ui.factType;
+  const order = { challenged: 0, active: 1, dropped: 2 };
+  const visible = facts.filter((f) => matches(f) && inType(f))
+    .sort((a, b) => (order[a.state] ?? 1) - (order[b.state] ?? 1) || String(b.updated).localeCompare(String(a.updated)));
+  const live = visible.filter((f) => f.state !== "dropped");
+  const dropped = visible.filter((f) => f.state === "dropped");
+  const chip = (label, value, n) => {
+    const btn = el("button", `fact-chip${ui.factType === value ? " on" : ""}`, `${label} ${n}`);
+    btn.onclick = () => { ui.factType = value; render(); };
+    return btn;
+  };
+  const liveAll = facts.filter((f) => f.state !== "dropped");
+  const bar = el("div", "fact-bar", chip("All", "", liveAll.length),
+    ...types.map((t) => chip(t, t, liveAll.filter((f) => f.type === t).length)));
+  if (hubConnected && activeSlug) {
+    const add = el("button", "act-btn primary fact-add", "+ Fact");
+    add.onclick = () => { ui.factForm = ui.factForm?.mode === "add" ? null : { id: "__new__", mode: "add" }; render(); };
+    bar.append(add);
+  }
+  const intro = el("div", "wish-intro", "What this project knows. Agents keep it current; challenge anything that looks wrong and the agent that logged it checks again.");
+  const parts = [intro, bar];
+  if (ui.factForm?.mode === "add") {
+    parts.push(factForm({ id: "__new__", type: ui.factType, types, placeholder: "A fact about this project, in one plain sentence", submit: "Add",
+      onSave: (text, type) => { ui.factForm = null; sendAction({ type: "fact-add", text, factType: type }, "fact added"); } }));
+  }
+  const items = live.map((f) => factCard(f, types));
+  if (dropped.length) {
+    const foldBtn = el("button", "fold",
+      el("span", "", `${ui.factsDropped ? "▾" : "▸"} ✕ ${dropped.length} dropped`),
+      el("span", "", ui.factsDropped ? "hide" : "show"));
+    foldBtn.onclick = () => { ui.factsDropped = !ui.factsDropped; render(); };
+    items.push(el("li", "", foldBtn));
+    if (ui.factsDropped) items.push(...dropped.map((f) => factCard(f, types)));
+  }
+  parts.push(items.length ? el("ul", "roots", ...items) : el("div", "empty", "No facts yet. Agents log them as they learn how this project works."));
+  return parts;
+}
+
 function story(event, known) {
+  if (event.fact) return factStory(event);
   if (event.project) return `tracker started for ${event.project}`;
   if (event.about != null) return "updated project description";
   if (event.ack) return "agent received queued update";
@@ -6548,6 +6780,8 @@ function render() {
   aboutEl.hidden = !data.about;
   document.getElementById("fresh").title = state.lastTs ? `Last change ${when(state.lastTs)}` : "";
 
+  const liveFacts = (state.facts || []).filter((f) => f.state !== "dropped").length;
+  document.getElementById("tab-facts").replaceChildren(...["Facts", liveFacts ? el("span", "nav-count", String(liveFacts)) : null].filter(Boolean));
   const wishBtn = document.getElementById("tab-wishlist");
   wishBtn.replaceChildren(...["Wishlist", openWishes.length ? el("span", "nav-count", String(openWishes.length)) : null].filter(Boolean));
 
@@ -6735,6 +6969,11 @@ function render() {
 
   if (ui.tab === "wishlist") {
     view.replaceChildren(...renderWishlist(wishes, tasks));
+    return;
+  }
+
+  if (ui.tab === "facts") {
+    view.replaceChildren(...renderFacts(state.facts || []));
     return;
   }
 

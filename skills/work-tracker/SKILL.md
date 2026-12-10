@@ -92,6 +92,25 @@ T prune old-spark --note "too niche for now"                           # hides i
 
 On the Wishlist tab, clicking `Discuss` queues the idea straight to whichever active agent session wakes next (without promoting or pruning it) so you can talk through tradeoffs first.
 
+## Facts (what the project knows)
+
+Log a fact when you verify something durable about the project: how the hardware behaves, an
+architecture rule, a gotcha, a number you measured. One plain sentence each, with where it came from.
+Each fact has a type: reuse the project's types (`T facts` lists them) or create a fitting one
+(`architecture`, `hardware`, `protocol`, ...). Every change is kept as a version with the thread,
+agent and model that made it, so the owner can trace and restore any of them.
+
+```bash
+T facts                                                              # read these before you act
+T fact spp-channel "SPP runs on RFCOMM channel 1" --type hardware --source "native check 2026-12-09" --model claude-opus
+T fact spp-channel "SPP runs on RFCOMM channel 2" --note "rechecked on the HP6-C"   # new version, old one kept
+T fact spp-channel --status active --note "verified on hardware"     # confirm after a challenge
+T fact spp-channel --status dropped --note "no longer true after firmware 2"
+```
+
+When the owner challenges a fact, it reaches you like a click: check it for real, then confirm it with
+evidence or correct it. Never ignore a challenge and never log guesses as facts.
+
 ## Architecture map & code tree
 
 The `Arch` tab renders a live, language-agnostic dependency graph, hierarchical code tree, and issue list (circular loops, boundary rule warnings, hotspots, active worktrees, worktree overlaps, and live agent file activity) on demand from the local hub without bloating `.tracker/events.js`.
