@@ -65,8 +65,9 @@ function canDeliverContext(agent, eventName) {
   return true;
 }
 
-function emitResponse(agent, eventName, lines) {
-  const text = lines.length ? `Tracker updates from owner:\n${lines.map((l) => `- ${l}`).join("\n")}` : "";
+function emitResponse(agent, eventName, lines, extra = "") {
+  const text = [lines.length ? `Tracker updates from owner:\n${lines.map((l) => `- ${l}`).join("\n")}` : "", extra]
+    .filter(Boolean).join("\n\n");
   if (agent === "agy") {
     if (!text) {
       console.log("{}");
@@ -168,11 +169,13 @@ export function isLookOnly(rawArgs) {
   });
 }
 
+// Returns the previous turn on a new prompt, so a missed report can be asked for then.
 export function recordTurn(key, eventName, { kind, rawArgs }, env = process.env) {
   if (eventName === "UserPromptSubmit") {
+    const prev = readTurn(key, env);
     pruneTurns(env);
     writeTurn(key, { start: new Date().toISOString(), work: false, reported: false }, env);
-    return;
+    return prev;
   }
   if (!/^PostToolUse/.test(eventName)) return;
   const turn = readTurn(key, env) || { start: new Date().toISOString(), work: false, reported: false };
@@ -183,12 +186,10 @@ export function recordTurn(key, eventName, { kind, rawArgs }, env = process.env)
   writeTurn(key, { ...turn, work, reported }, env);
 }
 
-// End of turn: a turn that did work in a tracked repo must report it once before stopping.
-export function stopReason(key, tracker, { stopActive = false, thread = null } = {}, env = process.env) {
-  if (stopActive) return null;
-  const turn = readTurn(key, env);
-  if (!turn?.work || turn.reported || turn.nudged) return null;
-  writeTurn(key, { ...turn, nudged: true }, env);
+// A turn that did work without reporting gets one reminder at the start of the next turn.
+// Never at the end: blocking the stop made agents rewrite their final reply.
+export function owedReminder(prev, tracker, thread = null) {
+  if (!prev?.work || prev.reported) return "";
   const cache = new RepoCache(tracker);
   cache.sync();
   const open = [...cache.tasks.values()].filter((t) => t.kind !== "wish"
@@ -196,10 +197,9 @@ export function stopReason(key, tracker, { stopActive = false, thread = null } =
     && (!thread || t.thread === thread));
   const lines = open.slice(0, 8).map((t) => `- ${t.id} (${t.status}): ${t.title}`);
   return [
-    `You did work this turn without updating the project tracker (node ${TRACK} set|note|add).`,
-    lines.length ? `Your open tasks:\n${lines.join("\n")}` : `You have no open tasks; add one if the work matters.`,
-    `Then end with your normal reply in this chat. If nothing is worth tracking, just finish again.`,
-  ].join("\n");
+    `Tracker reminder: your last turn changed things without updating the project tracker. Update it quietly (node ${TRACK} set|note|add), then answer this message as usual.`,
+    lines.length ? `Your open tasks:\n${lines.join("\n")}` : "",
+  ].filter(Boolean).join("\n");
 }
 
 async function main() {
@@ -225,14 +225,7 @@ async function main() {
   }
 
   const turnKey = payload?.session_id || payload?.conversationId || detectThread(process.env);
-  if (eventName === "Stop") {
-    const reason = turnKey && stopReason(turnKey, tracker, {
-      stopActive: Boolean(payload?.stop_hook_active),
-      thread: detectThread(process.env),
-    });
-    if (reason) console.log(JSON.stringify({ decision: "block", reason }));
-    return;
-  }
+  if (eventName === "Stop") return; // older installs still call on Stop; never block the final reply
 
   const thread = payload?.conversationId
     || payload?.session_id
@@ -244,8 +237,12 @@ async function main() {
   const files = extractFiles(rawArgs);
   const file = files[0] || null;
   const kind = classifyTool(tool);
+  let reminder = "";
   if (turnKey) {
-    try { recordTurn(turnKey, eventName, { kind, rawArgs }); } catch {}
+    try {
+      const prev = recordTurn(turnKey, eventName, { kind, rawArgs });
+      if (eventName === "UserPromptSubmit") reminder = owedReminder(prev, tracker, detectThread(process.env));
+    } catch {}
   }
 
   const hub = readServer(process.env);
@@ -277,7 +274,7 @@ async function main() {
   const lines = canDeliverContext(agent, eventName)
     ? drainPending(tracker, { thread, env: process.env })
     : [];
-  emitResponse(agent, eventName, lines);
+  emitResponse(agent, eventName, lines, reminder);
 }
 
 const invoked = (() => {

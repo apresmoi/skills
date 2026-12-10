@@ -585,7 +585,7 @@ function singleHookStatus(agent, env = process.env) {
     return { agent, file, files, installed: allOk, events: allOk ? events : [], command };
   }
   const cfg = readJsonSafe(file, {});
-  const events = agent === "grok" ? ["PostToolUse", "UserPromptSubmit"] : ["UserPromptSubmit", "PostToolUse", "Stop"];
+  const events = agent === "grok" ? ["PostToolUse", "UserPromptSubmit"] : ["UserPromptSubmit", "PostToolUse"];
   const active = events.filter((ev) => Array.isArray(cfg?.hooks?.[ev]) && cfg.hooks[ev].some(isTrackerHookGroup));
   return { agent, file, installed: active.length === events.length, events: active, command };
 }
@@ -643,10 +643,10 @@ export function installHooks(env = process.env, target = "all") {
     const nextTool = (Array.isArray(cfg.hooks.PostToolUse) ? cfg.hooks.PostToolUse : []).filter((e) => !isTrackerHookGroup(e));
     nextTool.push(toolEntry);
     cfg.hooks.PostToolUse = nextTool;
-    // End of turn: the hook sends the agent back once if it did work without reporting it.
-    const nextStop = (Array.isArray(cfg.hooks.Stop) ? cfg.hooks.Stop : []).filter((e) => !isTrackerHookGroup(e));
-    nextStop.push(promptEntry);
-    cfg.hooks.Stop = nextStop;
+    // Earlier versions hooked Stop and made agents rewrite their final reply; remove it.
+    const keptStop = (Array.isArray(cfg.hooks.Stop) ? cfg.hooks.Stop : []).filter((e) => !isTrackerHookGroup(e));
+    if (keptStop.length) cfg.hooks.Stop = keptStop;
+    else delete cfg.hooks.Stop;
     atomicWriteJson(file, cfg);
   }
   return hooksStatus(env, target);
