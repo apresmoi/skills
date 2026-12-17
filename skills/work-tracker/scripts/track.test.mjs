@@ -1086,6 +1086,25 @@ test("attempts, decisions and recall: an agent starting work hears what failed b
   assert.match(out, /Before you start, the tracker remembers:/);
 });
 
+test("an orchestrator saves its graph once; the latest version is the one shown", async () => {
+  const { workflow, showWorkflows } = await import("./track.mjs");
+  const graph = {
+    title: "Build a feature",
+    steps: [{ id: "plan", title: "Plan", does: "Write the plan", persona: "architect" }, { id: "build", title: "Build" }, { id: "review", title: "Review" }],
+    edges: [{ from: "plan", to: "build" }, { from: "build", to: "review" }, { from: "review", to: "build", when: "changes asked" }],
+  };
+  assert.throws(() => workflow(tracker, "f", { steps: [] }, env), /needs steps/);
+  assert.throws(() => workflow(tracker, "f", { steps: [{ id: "a" }, { id: "a" }] }, env), /unique id/);
+  assert.throws(() => workflow(tracker, "f", { steps: [{ id: "a" }], edges: [{ from: "a", to: "zz" }] }, env), /unknown step/);
+  workflow(tracker, "feature", graph, env);
+  workflow(tracker, "feature", { ...graph, title: "Build a feature v2" }, env);
+  const c = new RepoCache(tracker); c.sync();
+  assert.equal(c.workflows.size, 1);
+  assert.equal(c.workflows.get("feature").title, "Build a feature v2");
+  assert.equal(c.workflows.get("feature").edges[2].when, "changes asked");
+  assert.match(showWorkflows(tracker), /feature: Build a feature v2\n  plan: Plan \(architect\)/);
+});
+
 test("only shell commands that change things count as work", async () => {
   const { isLookOnly } = await import("./hook.mjs");
   for (const c of ["ls -la", "git log --oneline -3", "git fetch -q && git status -sb | head; git log --oneline origin/main -1", "grep -n x a.js | head", "for p in 1 2; do lsof -i:$p >/dev/null && echo y; done", "curl -s http://127.0.0.1:7777/health"]) {

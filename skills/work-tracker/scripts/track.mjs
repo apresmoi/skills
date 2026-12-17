@@ -321,6 +321,47 @@ export function tried(tracker, task, text, fields = {}, env = process.env) {
   return event;
 }
 
+// Save an orchestrator's graph so the owner can see how its agents' work flows. The tracker only
+// watches: orchestrators write and move on, they never read from it or wait on it.
+export function workflow(tracker, id, graph, env = process.env) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id || "")) refuse(`bad workflow id: ${id}`);
+  const steps = Array.isArray(graph?.steps) ? graph.steps : [];
+  if (!steps.length) refuse("a workflow needs steps: [{ id, title, does, persona?, model? }]");
+  const ids = new Set();
+  for (const s of steps) {
+    if (!s?.id || ids.has(s.id)) refuse(`each step needs a unique id (${s?.id ?? "missing"})`);
+    ids.add(s.id);
+  }
+  const edges = (Array.isArray(graph.edges) ? graph.edges : []).map((e) => {
+    if (!ids.has(e?.from) || !ids.has(e?.to)) refuse(`edge ${e?.from} -> ${e?.to} names an unknown step`);
+    return { from: e.from, to: e.to, ...(e.when ? { when: String(e.when) } : {}) };
+  });
+  const event = {
+    workflow: id,
+    title: graph.title || id,
+    ...(graph.desc ? { desc: String(graph.desc) } : {}),
+    steps: steps.map((s) => ({
+      id: String(s.id), title: String(s.title || s.id),
+      ...(s.does ? { does: String(s.does) } : {}),
+      ...(s.persona ? { persona: String(s.persona) } : {}),
+      ...(s.model ? { model: String(s.model) } : {}),
+    })),
+    edges,
+    agent: detectAgentName(env) || undefined,
+  };
+  append(tracker, event, env);
+  return event;
+}
+
+export function showWorkflows(tracker) {
+  const cache = new RepoCache(tracker);
+  cache.sync();
+  const flows = [...cache.workflows.values()];
+  if (!flows.length) return "no workflows yet";
+  return flows.map((f) => [`${f.id}: ${f.title}`,
+    ...f.steps.map((s) => `  ${s.id}: ${s.title}${s.persona ? ` (${s.persona})` : ""}`)].join("\n")).join("\n");
+}
+
 const STOP_WORDS = new Set("the and for with that this from into when then than not but are was were has have had our their its out use using via all any can".split(" "));
 const words = (text) => new Set(String(text || "").toLowerCase().match(/[a-z0-9]{3,}/g)?.filter((w) => !STOP_WORDS.has(w)) ?? []);
 
@@ -815,6 +856,8 @@ const USAGE = `usage:
   track.mjs tried TASK "WHAT" --result worked|failed|mixed [--lesson L] [--source PROOF] [--fixes ATTEMPT]
                                                record an attempt on a task (never erased)
   track.mjs decide ID "DECISION" [--note WHY] [--task T]  record an owner decision (a fact of type decision)
+  track.mjs workflow ID --file graph.json     save an orchestrator's graph once, so the owner can see it (- reads stdin)
+  track.mjs workflows                          print the saved workflows
   track.mjs recall "PLAN" [--task T]           past attempts, facts and decisions that matter for a plan
   track.mjs drain [--thread ID] [--all]        claim and print queued clicks/answers exact-once
   track.mjs inbox [--thread ID] [--all]        wait for the owner's answers, print them, exit
@@ -835,7 +878,7 @@ async function main() {
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise", "type", "source", "result", "lesson", "fixes", "task"]
+        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise", "type", "source", "result", "lesson", "fixes", "task", "file"]
           .map((name) => [name, { type: "string" }]),
       ),
       all: { type: "boolean" },
@@ -993,6 +1036,17 @@ async function main() {
     });
     await ensureHub();
     console.log(`recorded ${event.attempt}: ${event.result}`);
+    return;
+  } else if (command === "workflow" && rest.length === 1) {
+    if (!values.file) refuse("give --file graph.json (or - for stdin)");
+    let graph;
+    try { graph = JSON.parse(fs.readFileSync(values.file === "-" ? 0 : values.file, "utf8")); } catch (error) { refuse(`cannot read the graph: ${error.message}`); }
+    workflow(tracker, rest[0], graph);
+    await ensureHub();
+    console.log(showWorkflows(tracker));
+    return;
+  } else if (command === "workflows" && !rest.length) {
+    console.log(showWorkflows(tracker));
     return;
   } else if (command === "recall" && rest.length === 1) {
     const lines = recall(tracker, rest[0], { task: values.task });

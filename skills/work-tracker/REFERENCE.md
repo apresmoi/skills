@@ -186,3 +186,14 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 - **Work, Flow map, Wishlist, History, Spending:** compact narrow-pane cards, progressive disclosure sub-tabs (`Summary | Log | Details`), clickable visual captures, SVG flow graph, separate wishlist catalog, paginated history, and token spend.
 
 Tests: `node --test scripts/track.test.mjs`. Needs Node 20 or newer, no packages.
+
+## Workflows (orchestrators only)
+
+An orchestrator that routes work through steps and specialist agents can save its graph once, so the owner can see how the work flows. The tracker only shows it: agents never report which step they are on, and an orchestrator never reads from the tracker or waits on it.
+
+```
+T workflow ID --file graph.json   # { title, desc, steps: [{ id, title, does, persona, model }], edges: [{ from, to, when }] }
+T workflows
+```
+
+Saving again replaces the drawing; earlier versions stay in the log. The Workflows tab draws steps left to right, with loops as dashed arrows.

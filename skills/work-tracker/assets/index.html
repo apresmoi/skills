@@ -1850,6 +1850,29 @@
     line-height: 1.45;
   }
 
+  /* Workflows tab */
+  .wf { margin: 0 0 22px; }
+  .wf-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+  .wf-name { font-weight: 600; }
+  .wf-desc, .wf-does { color: var(--mute); font-size: 12.5px; }
+  .wf-empty { padding: 16px 0; }
+  .wf-scroll { overflow-x: auto; margin: 8px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+  .wf-svg { display: block; }
+  .wf-step { cursor: pointer; }
+  .wf-step rect { fill: var(--raised); stroke: var(--border-strong); }
+  .wf-step.on rect { fill: var(--working-bg); }
+  .wf-title { fill: var(--ink); font-size: 12.5px; font-weight: 600; }
+  .wf-persona { fill: var(--mute); font-size: 11px; }
+  .wf-edge { fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
+  .wf-edge.back { stroke-dasharray: 4 3; }
+  .wf-head { fill: var(--border-strong); }
+  .wf-when { fill: var(--mute); font-size: 10.5px; }
+  .wf-steps { display: grid; gap: 6px; }
+  .wf-step-row { padding: 6px 8px; border-radius: var(--radius-sm); }
+  .wf-step-row.on { background: var(--working-bg); }
+  .wf-step-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .wf-step-title { font-weight: 600; font-size: 13px; }
+
   /* Attempts in a task's Summary */
   .attempts { margin-top: 8px; display: grid; gap: 4px; }
   .attempts-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mute); }
@@ -2062,6 +2085,7 @@
     <button data-tab="arch" id="tab-arch">Arch</button>
     <button data-tab="wishlist" id="tab-wishlist">Wishlist</button>
     <button data-tab="facts" id="tab-facts">Facts</button>
+    <button data-tab="workflows" id="tab-workflows">Workflows</button>
     <button data-tab="history">History</button>
     <button data-tab="spending">Spending</button>
     <input id="search" type="search" placeholder="/ search" autocomplete="off" spellcheck="false">
@@ -2106,7 +2130,7 @@ const HARNESS_SKIN = { "t3-code": "t3-code", cursor: "cursor", vscode: "vscode",
 const HARNESS_LABEL = { "t3-code": "T3 Code", cursor: "Cursor", vscode: "VS Code", claude: "Claude", codex: "Codex" };
 const SKIN_KEY = "work-tracker-skin";
 const UI_STATE_KEY = "work-tracker-ui-v1";
-const VALID_TABS = new Set(["tree", "map", "arch", "wishlist", "facts", "history", "spending"]);
+const VALID_TABS = new Set(["tree", "map", "arch", "wishlist", "facts", "workflows", "history", "spending"]);
 const VALID_ARCH_SUB = new Set(["graph", "tree", "issues"]);
 const VALID_ARCH_LEVEL = new Set(["packages", "subsystems", "files"]);
 const VALID_ARCH_DIM = new Set(["2d", "3d"]);
@@ -2478,6 +2502,7 @@ function parseState(payload) {
       tasks, roots, wishes,
       facts: Array.isArray(payload.facts) ? payload.facts : [],
       attempts: Array.isArray(payload.attempts) ? payload.attempts : [],
+      workflows: Array.isArray(payload.workflows) ? payload.workflows : [],
       spend: payload.spend || {},
       budgets: payload.budgets || {},
       pending, pendingByTask,
@@ -2495,6 +2520,8 @@ function parseState(payload) {
     ...folded,
     facts: foldFacts(payload.events || []),
     attempts: foldAttempts(payload.events || []),
+    workflows: [...new Map((payload.events || []).filter((e) => e.workflow)
+      .map((e) => [e.workflow, { id: e.workflow, title: e.title || e.workflow, desc: e.desc || "", steps: e.steps || [], edges: e.edges || [], ts: e.ts, agent: e.agent }])).values()],
     pending: [],
     pendingByTask: new Map(),
     recentEvents: (payload.events || []).map((ev, index) => ({ index, ...ev })),
@@ -3068,6 +3095,91 @@ function attemptList(task) {
       el("span", "attempt-who", `${a.agent || "agent"} · ${dayLabel(a.ts)}`))));
 }
 
+// Workflows: an orchestrator's graph of steps, saved once and drawn left to right.
+// The tracker only shows it; agents never report which step they are on.
+function layoutFlow(flow) {
+  const depth = new Map();
+  const incoming = new Set(flow.edges.map((e) => e.to));
+  const roots = flow.steps.filter((s) => !incoming.has(s.id));
+  const queue = (roots.length ? roots : flow.steps.slice(0, 1)).map((s) => s.id);
+  for (const id of queue) depth.set(id, 0);
+  while (queue.length) {
+    const id = queue.shift();
+    for (const e of flow.edges) {
+      if (e.from === id && !depth.has(e.to)) { depth.set(e.to, depth.get(id) + 1); queue.push(e.to); }
+    }
+  }
+  for (const s of flow.steps) if (!depth.has(s.id)) depth.set(s.id, 0);
+  const rows = new Map();
+  const pos = new Map();
+  for (const s of flow.steps) {
+    const d = depth.get(s.id);
+    const r = rows.get(d) || 0;
+    rows.set(d, r + 1);
+    pos.set(s.id, { d, r });
+  }
+  return { pos, cols: Math.max(...depth.values()) + 1, maxRows: Math.max(...rows.values()) };
+}
+
+function flowDiagram(flow) {
+  const W = 168, H = 58, GX = 56, GY = 22, PAD = 12;
+  const { pos, cols, maxRows } = layoutFlow(flow);
+  // Loops go back over the top when they return to the first row, otherwise under the bottom.
+  const back = flow.edges.filter((e) => pos.get(e.to).d <= pos.get(e.from).d);
+  const overTop = (e) => pos.get(e.to).r === 0;
+  const TOP = back.some(overTop) ? 34 : 0;
+  const xy = (id) => { const p = pos.get(id); return { x: PAD + p.d * (W + GX), y: TOP + PAD + p.r * (H + GY) }; };
+  const bodyH = TOP + PAD * 2 + maxRows * H + (maxRows - 1) * GY;
+  const totalW = PAD * 2 + cols * W + (cols - 1) * GX;
+  const totalH = bodyH + (back.some((e) => !overTop(e)) ? 34 : 0);
+  const marker = `wf-arrow-${flow.id.replace(/[^\w-]/g, "_")}`;
+  const svg = svgEl("svg", { class: "wf-svg", viewBox: `0 0 ${totalW} ${totalH}`, width: totalW, height: totalH },
+    svgEl("defs", {}, svgEl("marker", { id: marker, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" },
+      svgEl("path", { d: "M0,0 L8,4 L0,8 z", class: "wf-head" }))));
+  for (const e of flow.edges) {
+    const a = xy(e.from), b = xy(e.to);
+    const isBack = back.includes(e);
+    const up = isBack && overTop(e);
+    const d = up
+      ? `M${a.x + W / 2},${a.y} C${a.x + W / 2},${6} ${b.x + W / 2},${6} ${b.x + W / 2},${b.y - 2}`
+      : isBack
+      ? `M${a.x + W / 2},${a.y + H} C${a.x + W / 2},${bodyH + 26} ${b.x + W / 2},${bodyH + 26} ${b.x + W / 2},${b.y + H + 2}`
+      : `M${a.x + W},${a.y + H / 2} C${a.x + W + GX / 2},${a.y + H / 2} ${b.x - GX / 2},${b.y + H / 2} ${b.x - 2},${b.y + H / 2}`;
+    svg.append(svgEl("path", { d, class: `wf-edge${isBack ? " back" : ""}`, "marker-end": `url(#${marker})` }));
+    if (e.when) {
+      const mx = isBack ? (a.x + b.x + W) / 2 : (a.x + W + b.x) / 2;
+      const my = up ? 14 : isBack ? bodyH + 20 : (a.y + b.y + H) / 2 - 4;
+      svg.append(svgEl("text", { x: mx, y: my, class: "wf-when", "text-anchor": "middle" }, e.when.length > 18 ? `${e.when.slice(0, 17)}…` : e.when));
+    }
+  }
+  for (const s of flow.steps) {
+    const { x, y } = xy(s.id);
+    const on = ui.flowStep === `${flow.id}:${s.id}`;
+    const g = svgEl("g", { class: `wf-step${on ? " on" : ""}` },
+      svgEl("title", {}, s.does || s.title),
+      svgEl("rect", { x, y, width: W, height: H, rx: 8 }),
+      svgEl("text", { x: x + 10, y: y + 22, class: "wf-title" }, s.title.length > 20 ? `${s.title.slice(0, 19)}…` : s.title),
+      svgEl("text", { x: x + 10, y: y + 40, class: "wf-persona" }, (s.persona || s.model || "").slice(0, 24)));
+    g.addEventListener("click", () => { ui.flowStep = on ? "" : `${flow.id}:${s.id}`; render(); });
+    svg.append(g);
+  }
+  return el("div", "wf-scroll", svg);
+}
+
+function renderWorkflows(flows) {
+  if (!flows.length) {
+    return [el("div", "mute wf-empty", "No workflows yet. An orchestrator can save its graph once with track.mjs workflow ID --file graph.json.")];
+  }
+  return flows.map((flow) => {
+    const head = el("div", "wf-head-row", el("span", "wf-name", flow.title), el("span", "mute", `${flow.steps.length} steps`));
+    const steps = el("div", "wf-steps", ...flow.steps.map((s) => el("div", `wf-step-row${ui.flowStep === `${flow.id}:${s.id}` ? " on" : ""}`,
+      el("div", "wf-step-top", el("span", "wf-step-title", s.title),
+        s.persona ? el("span", "wish-tag", s.persona) : null, s.model ? badge(s.model) : null),
+      s.does ? el("div", "wf-does", s.does) : null)));
+    return el("section", "wf", head, flow.desc ? el("div", "wf-desc", flow.desc) : null, flowDiagram(flow), steps);
+  });
+}
+
 function factStory(event) {
   const who = event.by === "owner" ? "you" : (event.agent || "agent");
   if (event.state === "challenged") return `fact challenged by ${who}: ${event.reason || ""}`;
@@ -3252,6 +3364,7 @@ function renderFacts(facts) {
 
 function story(event, known) {
   if (event.fact) return factStory(event);
+  if (event.workflow) return `workflow saved: ${event.title || event.workflow} (${(event.steps || []).length} steps)`;
   if (event.attempt) return `tried on ${event.task} (${event.result}): ${event.text}${event.lesson ? `. Lesson: ${event.lesson}` : ""}`;
   if (event.project) return `tracker started for ${event.project}`;
   if (event.about != null) return "updated project description";
@@ -7028,6 +7141,11 @@ function render() {
 
   if (ui.tab === "facts") {
     view.replaceChildren(...renderFacts(state.facts || []));
+    return;
+  }
+
+  if (ui.tab === "workflows") {
+    view.replaceChildren(...renderWorkflows(state.workflows || []));
     return;
   }
 

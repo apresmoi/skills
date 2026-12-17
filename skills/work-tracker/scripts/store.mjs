@@ -348,6 +348,7 @@ export class RepoCache {
     this.tasks = new Map();
     this.facts = new Map();
     this.attempts = new Map();
+    this.workflows = new Map();
     this.spend = {};
     this.budgets = {};
     this.worktreeLimit = WORKTREE_LIMIT;
@@ -432,12 +433,20 @@ export class RepoCache {
     }
     if (event.fact) applyFact(this.facts, event);
     if (event.attempt) applyAttempt(this.attempts, event);
+    // An orchestrator's graph: the latest registration wins, earlier ones stay in the log.
+    if (event.workflow) {
+      this.workflows.set(event.workflow, {
+        id: event.workflow, title: event.title || event.workflow, desc: event.desc || "",
+        steps: event.steps || [], edges: event.edges || [], ts: event.ts,
+        agent: event.agent, thread: event.thread, model: event.model,
+      });
+    }
     this.pushRecent(index, event);
   }
 
   pushRecent(index, event) {
     const row = { index, ts: event.ts };
-    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived", "fact", "text", "type", "state", "by", "reason", "attempt", "task", "result", "lesson"]) {
+    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived", "fact", "text", "type", "state", "by", "reason", "attempt", "task", "result", "lesson", "workflow"]) {
       if (event[k] != null) row[k] = event[k];
     }
     this.recentEvents.push(row);
@@ -495,6 +504,7 @@ export class RepoCache {
       items,
       facts: [...this.facts.values()],
       attempts: [...this.attempts.values()],
+      workflows: [...this.workflows.values()],
       spend: this.spend,
       budgets: this.budgets,
       pending,
@@ -590,7 +600,7 @@ export function isStalled(task, { beats = null, lastSessMs = 0, anyBeatMs = 0, n
 export function appendRawEvent(tracker, fields, env = process.env) {
   const event = { ts: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
   // Only stamp agent thread on non-click task events so owner clicks never overwrite task.thread.
-  const thread = (fields.id || fields.fact || fields.attempt) && !fields.actionId && !fields.ack && fields.by !== "owner" && fields.thread === undefined ? detectThread(env) : undefined;
+  const thread = (fields.id || fields.fact || fields.attempt || fields.workflow) && !fields.actionId && !fields.ack && fields.by !== "owner" && fields.thread === undefined ? detectThread(env) : undefined;
   for (const [key, value] of Object.entries(fields)) if (value != null) event[key] = value;
   if (thread) event.thread = thread;
   fs.appendFileSync(path.join(tracker, "events.jsonl"), `${JSON.stringify(event)}\n`);
