@@ -1105,6 +1105,23 @@ test("an orchestrator saves its graph once; the latest version is the one shown"
   assert.match(showWorkflows(tracker), /feature: Build a feature v2\n  plan: Plan \(architect\)/);
 });
 
+test("a growing Claude log is counted from where the last scan stopped, with the same totals", async () => {
+  const { claudeSession } = await import("./usage.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "usage-"));
+  const file = path.join(dir, "s.jsonl");
+  const line = (id, out) => `${JSON.stringify({ timestamp: "2026-12-01T00:00:00Z", message: { id, model: "m", usage: { input_tokens: 1, output_tokens: out } } })}\n`;
+  fs.writeFileSync(file, line("a", 1) + line("a", 5) + line("b", 2));
+  const first = claudeSession(file, dir);
+  fs.appendFileSync(file, line("b", 7) + line("c", 3) + '{"partial');
+  const resumed = claudeSession(file, dir, first.state);
+  const full = claudeSession(file, dir);
+  assert.deepEqual(resumed.rows, full.rows);
+  assert.equal(full.rows[0].output, 5 + 7 + 3, "each reply counts once, at its last chunk");
+  assert.equal(full.rows[0].turns, 3);
+  assert.ok(resumed.state.offset < fs.statSync(file).size, "a half-written last line waits for the next scan");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test("only shell commands that change things count as work", async () => {
   const { isLookOnly } = await import("./hook.mjs");
   for (const c of ["ls -la", "git log --oneline -3", "git fetch -q && git status -sb | head; git log --oneline origin/main -1", "grep -n x a.js | head", "for p in 1 2; do lsof -i:$p >/dev/null && echo y; done", "curl -s http://127.0.0.1:7777/health"]) {

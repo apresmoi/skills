@@ -56,19 +56,42 @@ function worktreeMainRoot(dir, memo) {
   return main;
 }
 
-// Claude Code: one folder per project, one line per reply chunk; the last chunk of a reply has its final count.
-export function claudeSession(file, projectFolder) {
-  const replies = new Map();
-  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-    if (!line.includes('"usage"')) continue;
-    const row = parsed(line);
-    const message = row?.message;
-    if (!message?.usage || !message.id) continue;
-    replies.set(message.id, { usage: message.usage, model: message.model, side: row.isSidechain, at: row.timestamp });
+// Read whole lines from `start`, a chunk at a time, so a log of any size never becomes one string.
+// Returns the offset just past the last line that ends in a newline.
+function eachLine(file, start, onLine, chunkBytes = 4 * 1024 * 1024) {
+  const handle = fs.openSync(file, "r");
+  const buffer = Buffer.alloc(chunkBytes);
+  let offset = start;
+  let carry = Buffer.alloc(0);
+  try {
+    for (;;) {
+      const read = fs.readSync(handle, buffer, 0, chunkBytes, offset + carry.length);
+      if (!read) break;
+      const data = carry.length ? Buffer.concat([carry, buffer.subarray(0, read)]) : buffer.subarray(0, read);
+      let from = 0;
+      for (let nl = data.indexOf(10, from); nl !== -1; nl = data.indexOf(10, from)) {
+        onLine(data.toString("utf8", from, nl));
+        from = nl + 1;
+      }
+      offset += from;
+      carry = Buffer.from(data.subarray(from));
+    }
+    // A last line with no newline yet is read too, but the offset stays before it, so the next scan
+    // reads it again whole. Callers must treat a repeated line as the same reply, not a new one.
+    if (carry.length) onLine(carry.toString("utf8"));
+  } finally {
+    fs.closeSync(handle);
   }
+  return offset;
+}
+
+// Claude Code: one folder per project, one line per reply chunk; the last chunk of a reply has its final count.
+// A growing session is read from where the last scan stopped: `prev` keeps the folded totals and the
+// reply still in progress, so a 500 MB log costs only its new bytes.
+export function claudeSession(file, projectFolder, prev = null) {
   const nested = path.relative(projectFolder, file).split(path.sep);
-  const groups = new Map();
-  for (const reply of replies.values()) {
+  const groups = new Map((prev?.groups || []).map((g) => [`${g.kind} ${g.model}`, { ...g }]));
+  const fold = (reply) => {
     const kind = reply.side || nested.length > 1 ? "subagent" : "main";
     const key = `${kind} ${reply.model}`;
     if (!groups.has(key)) {
@@ -83,8 +106,19 @@ export function claudeSession(file, projectFolder) {
     group.output += reply.usage.output_tokens ?? 0;
     group.turns += 1;
     if (reply.at > group.last) group.last = reply.at;
-  }
-  return { rows: [...groups.values()] };
+  };
+  let open = prev?.open ?? null;
+  const offset = eachLine(file, prev?.offset ?? 0, (line) => {
+    if (!line.includes('"usage"')) return;
+    const row = parsed(line);
+    const message = row?.message;
+    if (!message?.usage || !message.id) return;
+    if (open && open.id !== message.id) fold(open);
+    open = { id: message.id, usage: message.usage, model: message.model, side: row.isSidechain, at: row.timestamp };
+  });
+  const state = { offset, groups: [...groups.values()].map((g) => ({ ...g })), open };
+  if (open) fold(open);
+  return { rows: [...groups.values()], state };
 }
 
 // Codex: sessions are filed by date; each keeps a running total, so the last count is the whole session.
@@ -294,7 +328,14 @@ export function collect(tracker, since, home = os.homedir(), { cacheFile, writeF
     if (stat.mtime < since) return;
     const known = old[file];
     const hit = known?.size === stat.size && known.mtime === stat.mtimeMs && (!filterByCwd || "cwd" in known.result);
-    const result = hit ? known.result : reader();
+    // A file that only grew resumes from its saved state; one that shrank starts over.
+    const resume = !hit && known?.result?.state && known.size < stat.size ? known.result.state : null;
+    let result;
+    try {
+      result = hit ? known.result : reader(resume);
+    } catch {
+      return; // one unreadable log never sinks the whole count
+    }
     if (!hit) dirty = true;
     cache[file] = { size: stat.size, mtime: stat.mtimeMs, result };
     if (filterByCwd && !matchesRoot(result.cwd)) return;
@@ -304,7 +345,7 @@ export function collect(tracker, since, home = os.homedir(), { cacheFile, writeF
 
   // 1. Claude Code
   const project = path.join(home, ".claude", "projects", root.replace(/[^a-zA-Z0-9]/g, "-"));
-  for (const file of files(project)) scan(file, () => claudeSession(file, project), false);
+  for (const file of files(project)) scan(file, (resume) => claudeSession(file, project, resume), false);
 
   // 2. Codex
   for (const file of codexFiles(home, since)) scan(file, () => codexSession(file), true);

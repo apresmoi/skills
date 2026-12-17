@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
+import zlib from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -97,14 +98,26 @@ function isAuthed(req, url, bodyToken) {
   return safeEqual(candidate, TOKEN);
 }
 
+// Big answers go out gzipped, and an unchanged one is a 304 the browser answers from its own copy.
+// Over a slow tailnet link this is most of the load time.
+function sendBody(req, res, code, text, headers) {
+  const etag = `"${crypto.createHash("sha1").update(text).digest("base64url").slice(0, 20)}"`;
+  if (code === 200 && req.headers["if-none-match"] === etag) {
+    res.writeHead(304, { ETag: etag, "Cache-Control": headers["Cache-Control"] });
+    res.end();
+    return;
+  }
+  const zip = text.length > 2048 && /\bgzip\b/.test(req.headers["accept-encoding"] || "");
+  res.writeHead(code, { ...headers, ETag: etag, Vary: "Accept-Encoding", ...(zip ? { "Content-Encoding": "gzip" } : {}) });
+  res.end(zip ? zlib.gzipSync(text, { level: 6 }) : text);
+}
+
 function sendJson(req, res, code, body, withCors = true) {
-  const headers = {
+  sendBody(req, res, code, JSON.stringify(body), {
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store",
+    "Cache-Control": "private, no-cache",
     ...(withCors ? corsHeaders(req) : {}),
-  };
-  res.writeHead(code, headers);
-  res.end(JSON.stringify(body));
+  });
 }
 
 function broadcast(event, data, slug = null) {
@@ -586,13 +599,12 @@ function readBody(req, limit = 128 * 1024) {
   });
 }
 
-function serveHtml(res) {
+function serveHtml(req, res) {
   const raw = fs.readFileSync(PAGE_FILE, "utf8");
   const boot = `<script>window.TRACKER_HUB=${JSON.stringify({ port: activePort, token: TOKEN, origin: true })};</script>\n<script>`;
   const html = raw.replace("<script>", boot);
   // Deliberately NO CORS header on GET / so other web origins cannot read the injected token.
-  res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-  res.end(html);
+  sendBody(req, res, 200, html, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-cache" });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -620,7 +632,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
-    return serveHtml(res);
+    return serveHtml(req, res);
   }
 
   if (req.method === "GET" && pathname.startsWith("/icons/")) {

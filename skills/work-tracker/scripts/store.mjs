@@ -17,6 +17,7 @@ export const FIELDS = [
 ];
 export const MEDIA_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
 export const STALL_MS = 20 * 60 * 1000;
+const CLOSED_LOG = 3;
 
 export class Refused extends Error {}
 export const refuse = (message) => { throw new Refused(message); };
@@ -486,7 +487,9 @@ export class RepoCache {
 
   snapshot({ slug = null, usage = null, harness = null, hub = null, heartbeats = null } = {}) {
     this.sync();
-    const items = [...this.tasks.values()];
+    // Finished tasks keep only their last few log lines here; the full story is in History.
+    const items = [...this.tasks.values()].map((t) => (t.status === "done" || t.status === "dropped") && t.log.length > CLOSED_LOG
+      ? { ...t, log: t.log.slice(-CLOSED_LOG) } : t);
     const pending = [...this.pendingActions.values()];
     const historyStart = this.recentEvents.length ? this.recentEvents[0].index : this.totalEvents;
     return {

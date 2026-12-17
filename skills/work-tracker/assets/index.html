@@ -2876,6 +2876,7 @@ function detail(task, tasks) {
     if (totalLog > task.log.length) {
       logList.append(el("div", "footnote", `Showing latest ${task.log.length} of ${totalLog} updates.`));
     }
+    if ((task.logCount || 0) > task.log.length) logList.append(el("div", "mute", `${task.logCount - task.log.length} older entries are in History.`));
     box.append(logList);
     return box;
   }
@@ -7423,10 +7424,19 @@ function load(file, then, fail = () => {}) {
   document.head.append(tag);
 }
 
+// The last copy the hub sent, kept in this browser so the page paints at once and then syncs.
+// Known as stale-while-revalidate. Storage can be full or blocked; the page works without it.
+function cacheSave(key, value) {
+  try { localStorage.setItem(`work-tracker-cache:${key}`, JSON.stringify(value)); } catch {}
+}
+function cacheLoad(key) {
+  try { return JSON.parse(localStorage.getItem(`work-tracker-cache:${key}`) || "null"); } catch { return null; }
+}
+
 async function fetchRepoList() {
   if (!hubConfig) return false;
   try {
-    const res = await fetch(hubUrl("/api/repos"), { headers: hubHeaders(), signal: AbortSignal.timeout(3000) });
+    const res = await fetch(hubUrl("/api/repos"), { headers: hubHeaders(), signal: AbortSignal.timeout(20000) });
     if (res.status === 403 && hubConfig.origin && location.protocol.startsWith("http")) {
       // Hub restarted with a new session token: reload once so URL + saved tab stay intact with the fresh token.
       try {
@@ -7441,6 +7451,7 @@ async function fetchRepoList() {
     if (!res.ok) return false;
     const body = await res.json();
     repoList = Array.isArray(body.repos) ? body.repos : [];
+    cacheSave("repos", repoList);
     hubConnected = true;
     read = Date.now();
     return true;
@@ -7496,10 +7507,11 @@ async function fetchActiveRepo() {
   try {
     const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}`), {
       headers: hubHeaders(),
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(30000),
     });
     if (!res.ok) return false;
     const snap = await res.json();
+    cacheSave(`repo:${activeSlug}`, snap);
     hubConnected = true;
     setData(snap);
     safeRender();
@@ -7646,6 +7658,18 @@ async function boot() {
   applySkin();
   if (window.TRACKER_HUB?.origin) {
     hubConfig = window.TRACKER_HUB;
+    // Paint the last copy first; the fetches below replace it as soon as they land.
+    const cachedRepos = cacheLoad("repos");
+    const cachedSnap = activeSlug ? cacheLoad(`repo:${activeSlug}`) : null;
+    if (cachedSnap) {
+      ui.viewMode = "repo";
+      setData(cachedSnap);
+      render();
+    } else if (!activeSlug && Array.isArray(cachedRepos)) {
+      repoList = cachedRepos;
+      ui.viewMode = "overview";
+      render();
+    }
     const ok = await fetchRepoList();
     if (ok) {
       if (activeSlug) {
