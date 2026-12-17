@@ -180,7 +180,7 @@ export function init(root, name, env = process.env, aboutText) {
   const tracker = path.join(root, DIR);
   fs.mkdirSync(tracker, { recursive: true });
   fs.copyFileSync(PAGE, path.join(tracker, "index.html"));
-  fs.cpSync(path.join(path.dirname(PAGE), "icons"), path.join(tracker, "icons"), { recursive: true });
+  for (const dir of ["icons", "vendor"]) fs.cpSync(path.join(path.dirname(PAGE), dir), path.join(tracker, dir), { recursive: true });
   // Retire legacy per-repo polling artifacts now handled by the shared hub and global state.
   for (const legacy of ["inbox.js", "usage.js", "usage-cache.json"]) {
     fs.rmSync(path.join(tracker, legacy), { force: true });

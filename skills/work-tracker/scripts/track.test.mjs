@@ -942,7 +942,7 @@ test("tracker page script parses cleanly and all skill files contain zero em das
       const VALID_ARCH_DIM = new Set(["2d", "3d"]);
       const VALID_ARCH_EDGES = new Set(["all", "heavy", "cross", "loops"]);
       const VALID_ARCH_WIN = new Set([15, 60, 0]);
-      const ui = { viewMode: "repo", tab: "tree", archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", archEdges: "all", archScope: "" };
+      const ui = { viewMode: "repo", tab: "eye", archSub: "graph", archLevel: "subsystems", archWindow: 60, archDim: "2d", archEdges: "all", archScope: "" };
       let activeSlug = new URLSearchParams(location.search).get("repo") || null;
       let booted = true;
       let lastSavedUiSig = "";
@@ -958,7 +958,7 @@ test("tracker page script parses cleanly and all skill files contain zero em das
 
   // 1. First load: user switches to Arch (3D, Packages, 15m, scoped) and persists.
   const first = runPersistence("http://127.0.0.1:7777/?repo=printer");
-  assert.equal(first.ui.tab, "tree");
+  assert.equal(first.ui.tab, "eye", "a visit lands on what needs you");
   first.setTab("arch");
   first.setArch({ archDim: "3d", archLevel: "packages", archWindow: 15, archSub: "issues", archScope: "packages/app" });
   first.persistUiState();
@@ -975,9 +975,9 @@ test("tracker page script parses cleanly and all skill files contain zero em das
   assert.equal(reloadedHttp.ui.archWindow, 15);
   assert.equal(reloadedHttp.ui.archScope, "packages/app");
 
-  // 3. Reloading plain URL or file:// snapshot still restores saved tab from localStorage (never resets to Work!).
+  // 3. A plain URL lands on Needs you (the owner's choice); the Arch view settings are still remembered.
   const reloadedFile = runPersistence("file:///tmp/demo/.tracker/index.html");
-  assert.equal(reloadedFile.ui.tab, "arch");
+  assert.equal(reloadedFile.ui.tab, "eye");
   assert.equal(reloadedFile.ui.archDim, "3d");
 
   // 4. Explicit URL ?tab=wishlist overrides saved tab cleanly for independent browser tabs.

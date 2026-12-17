@@ -238,7 +238,12 @@
     display: flex;
     flex-direction: column;
   }
-  @media (max-height: 520px) { body { height: auto; overflow: auto; } }
+  /* One scroll: the page itself. Only the tab bar stays pinned. */
+  body { height: auto; overflow: auto; }
+  main { height: auto; }
+  main #view { flex: none; overflow: visible; }
+  nav#tabs { position: sticky; top: 0; z-index: 5; background: var(--bg); padding-top: 8px; overflow-x: auto; scrollbar-width: none; }
+  nav#tabs > * { flex-shrink: 0; }
 
   .mono { font-family: var(--font-mono); }
   .mute { color: var(--mute); }
@@ -257,6 +262,7 @@
     margin: 0 0 11px;
     line-height: 1.4;
   }
+  .nav-count.loud { color: var(--waiting-fg); font-weight: 600; }
   .nav-count {
     font-family: var(--font-mono);
     font-size: 10px;
@@ -1850,28 +1856,39 @@
     line-height: 1.45;
   }
 
-  /* Workflows tab */
+  /* Workflows tab: the Arch graph's look, scaled to the box */
   .wf { margin: 0 0 22px; }
-  .wf-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-  .wf-name { font-weight: 600; }
-  .wf-desc, .wf-does { color: var(--mute); font-size: 12.5px; }
+  .wf-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
+  .wf-name { font-weight: 600; font-size: 14px; }
+  .wf-desc { color: var(--mute); font-size: 12.5px; line-height: 1.45; }
   .wf-empty { padding: 16px 0; }
-  .wf-scroll { overflow-x: auto; margin: 8px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-  .wf-svg { display: block; }
-  .wf-step { cursor: pointer; }
-  .wf-step rect { fill: var(--raised); stroke: var(--border-strong); }
-  .wf-step.on rect { fill: var(--working-bg); }
-  .wf-title { fill: var(--ink); font-size: 12.5px; font-weight: 600; }
-  .wf-persona { fill: var(--mute); font-size: 11px; }
-  .wf-edge { fill: none; stroke: var(--border-strong); stroke-width: 1.5; }
-  .wf-edge.back { stroke-dasharray: 4 3; }
-  .wf-head { fill: var(--border-strong); }
-  .wf-when { fill: var(--mute); font-size: 10.5px; }
-  .wf-steps { display: grid; gap: 6px; }
-  .wf-step-row { padding: 6px 8px; border-radius: var(--radius-sm); }
-  .wf-step-row.on { background: var(--working-bg); }
-  .wf-step-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .wf-step-title { font-weight: 600; font-size: 13px; }
+  .wf-body { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 12px; margin-top: 12px; align-items: start; }
+  .wf-body.stacked { grid-template-columns: minmax(0, 1fr); }
+  .wf-body.stacked .wf-panel { position: static; }
+  @media (max-width: 899px) { .wf-body { grid-template-columns: minmax(0, 1fr); } .wf-panel { position: static; } }
+  .wf-stage { min-height: 120px; padding: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); display: flex; justify-content: center; }
+  .wf-svg { display: block; width: 100%; max-width: var(--wf-w, 100%); height: auto; }
+  .wf-panel { position: sticky; top: 52px; padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); display: grid; gap: 6px; min-height: 120px; align-content: start; }
+  .wf-hint { color: var(--mute); font-size: 12.5px; line-height: 1.45; align-self: center; }
+  .wf-sub { margin-top: 6px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--mute); }
+  .wf-route { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.4; }
+  .wf-arrow { color: var(--mute); width: 12px; flex: none; text-align: center; }
+  .wf-cond { color: var(--mute); }
+  .wf-card-top { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .wf-card-title { font-weight: 600; font-size: 14px; }
+  .wf-card-role { font-family: var(--font-mono); font-size: 11px; color: var(--next); }
+  .wf-edge { fill: none; stroke-width: 1.6; stroke-linejoin: miter; transition: opacity 0.15s; }
+  .wf-link.back .wf-edge { stroke-dasharray: 5 4; }
+  .wf-when-bg { fill: var(--bg); stroke: var(--border-strong); stroke-width: 1; }
+  .wf-when { font-size: 11px; fill: var(--mute); }
+  .wf-box { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1; transition: stroke 0.15s; }
+  .wf-node { cursor: pointer; outline: none; transition: opacity 0.15s; }
+  .wf-node:hover .wf-box, .wf-node:focus-visible .wf-box { stroke: var(--wf-c); }
+  .wf-node.on .wf-box { stroke: var(--wf-c); stroke-width: 2; }
+  .wf-title { font-size: 13px; font-weight: 600; fill: var(--ink); }
+  .wf-role { font-size: 11px; fill: var(--mute); }
+  .wf-svg.focused .wf-link:not(.hot), .wf-svg.focused .wf-when-g:not(.hot) { opacity: 0.15; }
+  .wf-svg.focused .wf-link.hot .wf-edge { stroke-width: 2.4; }
 
   /* Attempts in a task's Summary */
   .attempts { margin-top: 8px; display: grid; gap: 4px; }
@@ -2080,6 +2097,7 @@
   <p id="project-about" class="about" hidden></p>
   <header id="summary"></header>
   <nav id="tabs">
+    <button data-tab="eye" id="tab-eye">Needs you</button>
     <button data-tab="tree">Work</button>
     <button data-tab="map">Flow</button>
     <button data-tab="arch" id="tab-arch">Arch</button>
@@ -2130,7 +2148,7 @@ const HARNESS_SKIN = { "t3-code": "t3-code", cursor: "cursor", vscode: "vscode",
 const HARNESS_LABEL = { "t3-code": "T3 Code", cursor: "Cursor", vscode: "VS Code", claude: "Claude", codex: "Codex" };
 const SKIN_KEY = "work-tracker-skin";
 const UI_STATE_KEY = "work-tracker-ui-v1";
-const VALID_TABS = new Set(["tree", "map", "arch", "wishlist", "facts", "workflows", "history", "spending"]);
+const VALID_TABS = new Set(["tree", "eye", "map", "arch", "wishlist", "facts", "workflows", "history", "spending"]);
 const VALID_ARCH_SUB = new Set(["graph", "tree", "issues"]);
 const VALID_ARCH_LEVEL = new Set(["packages", "subsystems", "files"]);
 const VALID_ARCH_DIM = new Set(["2d", "3d"]);
@@ -2145,7 +2163,7 @@ const BEAT_MS = 350;
 const lightQuery = window.matchMedia("(prefers-color-scheme: light)");
 
 const ui = {
-  viewMode: "repo", tab: "tree", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
+  viewMode: "repo", tab: "eye", ovFilter: "all", ovQuery: "", query: "", runs: new Set(), tasks: new Set(), detailTab: new Map(), events: new Set(),
   said: "", toast: "", toastLink: "", targetThread: "", at: null, beat: 0, sending: false, mapAll: false, showArchived: false, mapPick: null, wishPruned: false,
   nudgeId: null, factsOpen: new Set(), factType: "", factForm: null, factsDropped: false, skin: "auto", olderEvents: [], olderStart: null, loadingHistory: false,
   menuOpen: false, menuQuery: "", menuIdx: -1,
@@ -2184,8 +2202,8 @@ function restoreUiState() {
   const urlArchSub = params.get("arch");
   const urlScope = params.get("scope");
 
+  // A link can open any tab; otherwise every visit lands on what needs you.
   if (VALID_TABS.has(urlTab)) ui.tab = urlTab;
-  else if (VALID_TABS.has(saved.tab)) ui.tab = saved.tab;
 
   if (VALID_ARCH_SUB.has(urlArchSub)) ui.archSub = urlArchSub;
   else if (VALID_ARCH_SUB.has(saved.archSub)) ui.archSub = saved.archSub;
@@ -3096,89 +3114,207 @@ function attemptList(task) {
       el("span", "attempt-who", `${a.agent || "agent"} · ${dayLabel(a.ts)}`))));
 }
 
-// Workflows: an orchestrator's graph of steps, saved once and drawn left to right.
-// The tracker only shows it; agents never report which step they are on.
-function layoutFlow(flow) {
-  const depth = new Map();
-  const incoming = new Set(flow.edges.map((e) => e.to));
-  const roots = flow.steps.filter((s) => !incoming.has(s.id));
-  const queue = (roots.length ? roots : flow.steps.slice(0, 1)).map((s) => s.id);
-  for (const id of queue) depth.set(id, 0);
-  while (queue.length) {
-    const id = queue.shift();
-    for (const e of flow.edges) {
-      if (e.from === id && !depth.has(e.to)) { depth.set(e.to, depth.get(id) + 1); queue.push(e.to); }
-    }
-  }
-  for (const s of flow.steps) if (!depth.has(s.id)) depth.set(s.id, 0);
-  const rows = new Map();
-  const pos = new Map();
-  for (const s of flow.steps) {
-    const d = depth.get(s.id);
-    const r = rows.get(d) || 0;
-    rows.set(d, r + 1);
-    pos.set(s.id, { d, r });
-  }
-  return { pos, cols: Math.max(...depth.values()) + 1, maxRows: Math.max(...rows.values()) };
+// Workflows: an orchestrator's graph of steps, saved once. The tracker only shows it;
+// agents never report which step they are on.
+// Workflows are laid out by ELK (layered, orthogonal routing): straight right-angle lines that never
+// share a track, and loops routed around the steps instead of through them. The engine loads only
+// when this tab opens; each layout is cached so live updates redraw without moving anything.
+let elkLoading = null;
+const flowLayouts = new Map();
+
+function loadElk() {
+  if (window.ELK) return Promise.resolve(window.ELK);
+  return elkLoading ||= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "vendor/elk.js";
+    script.onload = () => resolve(window.ELK);
+    script.onerror = () => { elkLoading = null; reject(new Error("The graph engine did not load.")); };
+    document.head.append(script);
+  });
 }
 
-function flowDiagram(flow) {
-  const W = 168, H = 58, GX = 56, GY = 22, PAD = 12;
-  const { pos, cols, maxRows } = layoutFlow(flow);
-  // Loops go back over the top when they return to the first row, otherwise under the bottom.
-  const back = flow.edges.filter((e) => pos.get(e.to).d <= pos.get(e.from).d);
-  const overTop = (e) => pos.get(e.to).r === 0;
-  const TOP = back.some(overTop) ? 34 : 0;
-  const xy = (id) => { const p = pos.get(id); return { x: PAD + p.d * (W + GX), y: TOP + PAD + p.r * (H + GY) }; };
-  const bodyH = TOP + PAD * 2 + maxRows * H + (maxRows - 1) * GY;
-  const totalW = PAD * 2 + cols * W + (cols - 1) * GX;
-  const totalH = bodyH + (back.some((e) => !overTop(e)) ? 34 : 0);
-  const marker = `wf-arrow-${flow.id.replace(/[^\w-]/g, "_")}`;
-  const svg = svgEl("svg", { class: "wf-svg", viewBox: `0 0 ${totalW} ${totalH}`, width: totalW, height: totalH },
-    svgEl("defs", {}, svgEl("marker", { id: marker, viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" },
-      svgEl("path", { d: "M0,0 L8,4 L0,8 z", class: "wf-head" }))));
-  for (const e of flow.edges) {
-    const a = xy(e.from), b = xy(e.to);
-    const isBack = back.includes(e);
-    const up = isBack && overTop(e);
-    const d = up
-      ? `M${a.x + W / 2},${a.y} C${a.x + W / 2},${6} ${b.x + W / 2},${6} ${b.x + W / 2},${b.y - 2}`
-      : isBack
-      ? `M${a.x + W / 2},${a.y + H} C${a.x + W / 2},${bodyH + 26} ${b.x + W / 2},${bodyH + 26} ${b.x + W / 2},${b.y + H + 2}`
-      : `M${a.x + W},${a.y + H / 2} C${a.x + W + GX / 2},${a.y + H / 2} ${b.x - GX / 2},${b.y + H / 2} ${b.x - 2},${b.y + H / 2}`;
-    svg.append(svgEl("path", { d, class: `wf-edge${isBack ? " back" : ""}`, "marker-end": `url(#${marker})` }));
-    if (e.when) {
-      const mx = isBack ? (a.x + b.x + W) / 2 : (a.x + W + b.x) / 2;
-      const my = up ? 14 : isBack ? bodyH + 20 : (a.y + b.y + H) / 2 - 4;
-      svg.append(svgEl("text", { x: mx, y: my, class: "wf-when", "text-anchor": "middle" }, e.when.length > 18 ? `${e.when.slice(0, 17)}…` : e.when));
+let measureCtx = null;
+function textWidth(text, font) {
+  measureCtx ||= document.createElement("canvas").getContext("2d");
+  measureCtx.font = font;
+  return Math.ceil(measureCtx.measureText(text).width);
+}
+
+const WF_FONT = getComputedStyle(document.documentElement).getPropertyValue("--font-sans") || "sans-serif";
+const WF_TITLE = `600 13px ${WF_FONT}`;
+const WF_ROLE = `11px ${WF_FONT}`;
+const WF_WHEN = `11px ${WF_FONT}`;
+
+function flowGraph(flow, direction) {
+  const order = new Map(flow.steps.map((s, i) => [s.id, i]));
+  return {
+    id: "root",
+    layoutOptions: {
+      "elk.algorithm": "layered",
+      "elk.direction": direction,
+      "elk.edgeRouting": "ORTHOGONAL",
+      "elk.layered.cycleBreaking.strategy": "MODEL_ORDER",
+      "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+      "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+      "elk.spacing.nodeNode": "40",
+      "elk.spacing.edgeEdge": "16",
+      "elk.layered.spacing.edgeEdgeBetweenLayers": "16",
+      "elk.spacing.edgeNode": "20",
+      "elk.layered.spacing.edgeNodeBetweenLayers": "20",
+      "elk.spacing.edgeLabel": "4",
+      "elk.edgeLabels.inline": "false",
+      "elk.layered.edgeLabels.sideSelection": "ALWAYS_UP",
+      "elk.padding": "[top=20,left=20,bottom=20,right=20]",
+    },
+    children: flow.steps.map((s) => {
+      const title = clip(s.title || s.id, 28);
+      const role = s.persona ? clip(s.persona, 32) : "";
+      const width = Math.max(120, textWidth(title, WF_TITLE), role ? textWidth(role, WF_ROLE) : 0) + 34;
+      return { id: s.id, width, height: role ? 48 : 34 };
+    }),
+    edges: flow.edges.map((e, i) => ({
+      id: `e${i}`,
+      sources: [e.from],
+      targets: [e.to],
+      back: order.get(e.to) <= order.get(e.from),
+      labels: e.when ? [{ text: clip(e.when, 24), width: textWidth(clip(e.when, 24), WF_WHEN) + 8, height: 16 }] : [],
+    })),
+  };
+}
+
+function layoutWorkflow(flow, direction) {
+  const key = `${direction}|${JSON.stringify([flow.steps, flow.edges])}`;
+  if (flowLayouts.has(key)) return flowLayouts.get(key);
+  const graph = flowGraph(flow, direction);
+  const job = loadElk().then((ELK) => new ELK().layout(graph)).then((laid) => {
+    job.done = laid;
+    return laid;
+  });
+  job.catch(() => flowLayouts.delete(key));
+  flowLayouts.set(key, job);
+  return job;
+}
+
+function drawWorkflow(flow, laid, pickStep) {
+  const roles = [...new Set(flow.steps.map((s) => s.persona || s.id))];
+  const colors = clusterPalette();
+  const colorOf = (id) => colors[roles.indexOf(flow.steps.find((s) => s.id === id)?.persona || id) % colors.length];
+  const W = Math.ceil(laid.width), H = Math.ceil(laid.height);
+  const svg = svgEl("svg", { class: "wf-svg", viewBox: `0 0 ${W} ${H}`, width: W, height: H });
+  const defs = svgEl("defs");
+  colors.forEach((c, i) => defs.append(svgEl("marker", { id: `wf-m-${i}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto" },
+    svgEl("path", { d: "M0,1 L9,5 L0,9 z", fill: c }))));
+  svg.append(defs);
+  const edgeLayer = svgEl("g"), labelLayer = svgEl("g"), nodeLayer = svgEl("g");
+  const touching = new Map(flow.steps.map((s) => [s.id, []]));
+  for (const e of laid.edges) {
+    const from = e.sources[0], to = e.targets[0];
+    const color = colorOf(from);
+    const g = svgEl("g", { class: `wf-link${e.back ? " back" : ""}` });
+    for (const sec of e.sections || []) {
+      const pts = [sec.startPoint, ...(sec.bendPoints || []), sec.endPoint];
+      g.append(svgEl("path", { d: "M" + pts.map((p) => `${p.x},${p.y}`).join(" L"), class: "wf-edge", stroke: color, "marker-end": `url(#wf-m-${colors.indexOf(color)})` }));
     }
+    edgeLayer.append(g);
+    const parts = [g];
+    for (const l of e.labels || []) {
+      const lg = svgEl("g", { class: "wf-when-g" },
+        svgEl("rect", { x: l.x, y: l.y, width: l.width, height: l.height, rx: 3, class: "wf-when-bg" }),
+        svgEl("text", { x: l.x + l.width / 2, y: l.y + l.height / 2 + 4, "text-anchor": "middle", class: "wf-when" }, l.text));
+      labelLayer.append(lg);
+      parts.push(lg);
+    }
+    touching.get(from)?.push(...parts);
+    if (to !== from) touching.get(to)?.push(...parts);
   }
-  for (const s of flow.steps) {
-    const { x, y } = xy(s.id);
-    const on = ui.flowStep === `${flow.id}:${s.id}`;
-    const g = svgEl("g", { class: `wf-step${on ? " on" : ""}` },
-      svgEl("title", {}, s.does || s.title),
-      svgEl("rect", { x, y, width: W, height: H, rx: 8 }),
-      svgEl("text", { x: x + 10, y: y + 22, class: "wf-title" }, s.title.length > 20 ? `${s.title.slice(0, 19)}…` : s.title),
-      svgEl("text", { x: x + 10, y: y + 40, class: "wf-persona" }, (s.persona || s.model || "").slice(0, 24)));
-    g.addEventListener("click", () => { ui.flowStep = on ? "" : `${flow.id}:${s.id}`; render(); });
-    svg.append(g);
+  const nodes = new Map();
+  for (const n of laid.children) {
+    const s = flow.steps.find((x) => x.id === n.id);
+    const color = colorOf(n.id);
+    const g = svgEl("g", { class: "wf-node", transform: `translate(${n.x},${n.y})`, tabindex: 0 },
+      svgEl("rect", { width: n.width, height: n.height, rx: 8, class: "wf-box" }),
+      svgEl("rect", { x: 0, y: 0, width: 4, height: n.height, rx: 2, fill: color }),
+      svgEl("circle", { cx: 16, cy: s.persona ? 18 : n.height / 2, r: 4, fill: color }),
+      svgEl("text", { x: 26, y: s.persona ? 22 : n.height / 2 + 4.5, class: "wf-title" }, clip(s.title || s.id, 28)),
+      s.persona ? svgEl("text", { x: 26, y: 38, class: "wf-role" }, clip(s.persona, 32)) : null);
+    g.style.setProperty("--wf-c", color);
+    nodes.set(n.id, g);
+    nodeLayer.append(g);
   }
-  return el("div", "wf-scroll", svg);
+  svg.append(edgeLayer, labelLayer, nodeLayer);
+  // Focus a step in place: its lines light up, the rest fade. Nothing is re-laid out.
+  const focus = (id) => {
+    svg.classList.toggle("focused", !!id);
+    for (const [sid, g] of nodes) g.classList.toggle("on", sid === id);
+    svg.querySelectorAll(".hot").forEach((x) => x.classList.remove("hot"));
+    if (id) for (const part of touching.get(id) || []) part.classList.add("hot");
+  };
+  for (const [id, g] of nodes) {
+    g.addEventListener("click", (event) => { event.stopPropagation(); pickStep(ui.flowStep === `${flow.id}:${id}` ? "" : id); });
+    g.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); g.dispatchEvent(new Event("click")); } });
+  }
+  svg.addEventListener("click", () => pickStep(""));
+  return { svg, focus, W, H };
+}
+
+function flowDetail(flow, id) {
+  const step = flow.steps.find((s) => s.id === id);
+  if (!step) return [el("div", "wf-hint", "Tap a step to see what it does and where its work goes next.")];
+  const titleOf = (sid) => flow.steps.find((s) => s.id === sid)?.title || sid;
+  const at = (sid) => flow.steps.findIndex((s) => s.id === sid);
+  const row = (arrow, text, when) => el("div", "wf-route", el("span", "wf-arrow", arrow), el("span", "", text, when ? el("span", "wf-cond", ` when ${when}`) : null));
+  const into = flow.edges.filter((e) => e.to === id).map((e) => row("←", titleOf(e.from), e.when));
+  const out = flow.edges.filter((e) => e.from === id).map((e) => row(at(e.to) <= at(id) ? "↺" : "→", titleOf(e.to), e.when));
+  return [
+    el("div", "wf-card-top", el("span", "wf-card-title", step.title || step.id), step.model ? badge(step.model) : null),
+    step.persona ? el("div", "wf-card-role", step.persona) : null,
+    step.does ? el("div", "wf-desc", step.does) : null,
+    into.length ? el("div", "wf-sub", "Comes from") : null, ...into,
+    out.length ? el("div", "wf-sub", "Goes to") : null, ...out,
+  ].filter(Boolean);
 }
 
 function renderWorkflows(flows) {
   if (!flows.length) {
     return [el("div", "mute wf-empty", "No workflows yet. An orchestrator can save its graph once with track.mjs workflow ID --file graph.json.")];
   }
-  return flows.map((flow) => {
-    const head = el("div", "wf-head-row", el("span", "wf-name", flow.title), el("span", "mute", `${flow.steps.length} steps`));
-    const steps = el("div", "wf-steps", ...flow.steps.map((s) => el("div", `wf-step-row${ui.flowStep === `${flow.id}:${s.id}` ? " on" : ""}`,
-      el("div", "wf-step-top", el("span", "wf-step-title", s.title),
-        s.persona ? el("span", "wish-tag", s.persona) : null, s.model ? badge(s.model) : null),
-      s.does ? el("div", "wf-does", s.does) : null)));
-    return el("section", "wf", head, flow.desc ? el("div", "wf-desc", flow.desc) : null, flowDiagram(flow), steps);
-  });
+  const flow = flows.find((f) => f.id === ui.flowId) || flows[0];
+  const picker = flows.length > 1 ? el("div", "fact-bar", ...flows.map((f) => {
+    const btn = el("button", `fact-chip${f.id === flow.id ? " on" : ""}`, f.title);
+    btn.onclick = () => { ui.flowId = f.id; ui.flowStep = ""; render(); };
+    return btn;
+  })) : null;
+  const panel = el("aside", "wf-panel");
+  const stage = el("div", "wf-stage");
+  const body = el("div", "wf-body", stage, panel);
+  const current = () => ((ui.flowStep || "").startsWith(`${flow.id}:`) ? ui.flowStep.slice(flow.id.length + 1) : "");
+  let drawn = null;
+  const pickStep = (id) => {
+    ui.flowStep = id ? `${flow.id}:${id}` : "";
+    panel.replaceChildren(...flowDetail(flow, id));
+    drawn?.focus(id);
+  };
+  panel.replaceChildren(...flowDetail(flow, current()));
+  const paint = (laid) => {
+    drawn = drawWorkflow(flow, laid, pickStep);
+    drawn.focus(current());
+    stage.replaceChildren(drawn.svg);
+    stage.style.setProperty("--wf-w", `${drawn.W}px`);
+    // A graph too wide to sit beside the step box at a readable size gets the full width instead.
+    const room = (document.querySelector("main")?.clientWidth || innerWidth) - 240 - 12 - 18;
+    body.classList.toggle("stacked", drawn.W > room * 1.1);
+  };
+  const job = layoutWorkflow(flow, "DOWN");
+  if (job.done) paint(job.done);
+  else {
+    stage.append(el("div", "wf-hint", "Drawing the graph..."));
+    job.then((laid) => { if (stage.isConnected) paint(laid); }, (err) => stage.replaceChildren(el("div", "wf-hint", err.message)));
+  }
+  return [picker, el("section", "wf",
+    el("div", "wf-head-row", el("span", "wf-name", flow.title), el("span", "mute", `${flow.steps.length} steps`)),
+    flow.desc ? el("div", "wf-desc", flow.desc) : null,
+    body)].filter(Boolean);
 }
 
 function factStory(event) {
@@ -7037,8 +7173,10 @@ function render() {
     open.length ? sendButton : null,
     ui.said ? el("div", "said", ui.said) : null) : el("div", "calm-bar",
     el("span", "", el("span", "calm-ok", "✓ All clear"),
-      by("working").length ? ` · ${by("working").length} running quietly · safe to ignore chat` : " · nothing needs you right now"),
-    hubConnected ? el("span", "live-ctl", el("i"), state.pending.length ? `${state.pending.length} queued` : "hub live") : null);
+      by("working").length ? ` · ${by("working").length} running quietly · safe to ignore chat` : " · nothing needs you right now"));
+  if (hubConnected) chips.append(el("span", "live-ctl", el("i"), state.pending.length ? `${state.pending.length} queued` : "hub live"));
+  const eyeTab = document.getElementById("tab-eye");
+  eyeTab.replaceChildren(...["Needs you", alertsCount ? el("span", "nav-count loud", String(alertsCount)) : null].filter(Boolean));
 
   const toast = ui.toast ? el("div", "toast",
     el("span", "", ui.toast),
@@ -7094,13 +7232,17 @@ function render() {
       })),
       el("span", "percent", `${done}/${live.length} done · ${live.length ? Math.round((done / live.length) * 100) : 0}%`)),
     chips,
-    ask,
     toast,
   ].filter(Boolean));
   stamp();
 
   for (const button of document.querySelectorAll("nav button")) button.className = button.dataset.tab === ui.tab ? "on" : "";
   if (ui.tab !== "arch") stopArchSim();
+
+  if (ui.tab === "eye") {
+    view.replaceChildren(ask);
+    return;
+  }
 
   if (ui.tab === "tree") {
     const items = list(roots, "", tasks);
@@ -7280,13 +7422,19 @@ document.addEventListener("click", (event) => {
   if (!event.target.closest("#repo-menu, #repo-switcher")) closeRepoMenu();
 });
 window.addEventListener("resize", positionRepoMenu);
+let wfResize = 0;
+window.addEventListener("resize", () => {
+  if (ui.tab !== "workflows") return;
+  clearTimeout(wfResize);
+  wfResize = setTimeout(() => render(), 120);
+});
 window.addEventListener("popstate", () => {
   closeRepoMenu();
   const params = new URLSearchParams(location.search);
   const slug = params.get("repo");
   const urlTab = params.get("tab");
   const urlArch = params.get("arch");
-  ui.tab = VALID_TABS.has(urlTab) ? urlTab : "tree";
+  ui.tab = VALID_TABS.has(urlTab) ? urlTab : "eye";
   ui.archSub = VALID_ARCH_SUB.has(urlArch) ? urlArch : "graph";
   if (slug) selectRepo(slug, { push: false, scope: params.get("scope") || "" });
   else openOverview({ push: false });

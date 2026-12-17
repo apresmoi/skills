@@ -33,6 +33,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, "..");
 const PAGE_FILE = path.join(SKILL_DIR, "assets", "index.html");
 const ICONS_DIR = path.join(SKILL_DIR, "assets", "icons");
+const VENDOR_DIR = path.join(SKILL_DIR, "assets", "vendor");
 
 const DEFAULT_PORT = 7777;
 const IDLE_MS = Math.max(100, Number(process.env.WORK_TRACKER_IDLE_MS) || 30 * 60 * 1000);
@@ -110,6 +111,24 @@ function sendBody(req, res, code, text, headers) {
   const zip = text.length > 2048 && /\bgzip\b/.test(req.headers["accept-encoding"] || "");
   res.writeHead(code, { ...headers, ETag: etag, Vary: "Accept-Encoding", ...(zip ? { "Content-Encoding": "gzip" } : {}) });
   res.end(zip ? zlib.gzipSync(text, { level: 6 }) : text);
+}
+
+// Vendored scripts (the graph engine) are large and never change between releases: zip them once.
+const vendorFiles = new Map();
+function serveVendor(req, res, name) {
+  const file = path.join(VENDOR_DIR, name);
+  if (!/^[a-z0-9_-]+\.js$/i.test(name) || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+  let hit = vendorFiles.get(name);
+  if (!hit) {
+    const raw = fs.readFileSync(file);
+    hit = { raw, zip: zlib.gzipSync(raw, { level: 9 }), etag: `"${crypto.createHash("sha1").update(raw).digest("base64url").slice(0, 20)}"` };
+    vendorFiles.set(name, hit);
+  }
+  const headers = { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "public, max-age=604800", ETag: hit.etag, Vary: "Accept-Encoding" };
+  if (req.headers["if-none-match"] === hit.etag) { res.writeHead(304, headers); res.end(); return; }
+  const zip = /\bgzip\b/.test(req.headers["accept-encoding"] || "");
+  res.writeHead(200, { ...headers, ...(zip ? { "Content-Encoding": "gzip" } : {}) });
+  res.end(zip ? hit.zip : hit.raw);
 }
 
 function sendJson(req, res, code, body, withCors = true) {
@@ -633,6 +652,10 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
     return serveHtml(req, res);
+  }
+
+  if (req.method === "GET" && pathname.startsWith("/vendor/")) {
+    return serveVendor(req, res, path.basename(pathname));
   }
 
   if (req.method === "GET" && pathname.startsWith("/icons/")) {
