@@ -1850,6 +1850,17 @@
     line-height: 1.45;
   }
 
+  /* Attempts in a task's Summary */
+  .attempts { margin-top: 8px; display: grid; gap: 4px; }
+  .attempts-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mute); }
+  .attempt { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; font-size: 12.5px; }
+  .attempt.fixed .attempt-text { text-decoration: line-through; opacity: 0.6; }
+  .attempt-lesson { color: var(--mute); }
+  .attempt-who { color: var(--mute); font-size: 11px; white-space: nowrap; }
+  .pill.r-worked { color: var(--done); }
+  .pill.r-failed { color: var(--dropped-fg); }
+  .pill.r-mixed { color: var(--waiting-fg); }
+
   /* Flow Map tab */
   .map-bar {
     display: flex;
@@ -2466,6 +2477,7 @@ function parseState(payload) {
     return {
       tasks, roots, wishes,
       facts: Array.isArray(payload.facts) ? payload.facts : [],
+      attempts: Array.isArray(payload.attempts) ? payload.attempts : [],
       spend: payload.spend || {},
       budgets: payload.budgets || {},
       pending, pendingByTask,
@@ -2482,6 +2494,7 @@ function parseState(payload) {
   return {
     ...folded,
     facts: foldFacts(payload.events || []),
+    attempts: foldAttempts(payload.events || []),
     pending: [],
     pendingByTask: new Map(),
     recentEvents: (payload.events || []).map((ev, index) => ({ index, ...ev })),
@@ -2798,6 +2811,8 @@ function detail(task, tasks) {
       box.append(el("div", "kv", el("span", "", "pr"), el("span", "", link(task.pr))));
       any = true;
     }
+    const tried = attemptList(task);
+    if (tried) { box.append(tried); any = true; }
     if (!any) box.append(el("div", "mute", task.note || "No summary notes yet."));
     const controls = actionBar(task, tasks);
     if (controls) box.append(controls);
@@ -3025,6 +3040,34 @@ function foldFacts(events) {
   return [...facts.values()];
 }
 
+// Mirrors applyAttempt in store.mjs: append-only, a correction marks the attempt it fixes.
+function foldAttempts(events) {
+  const attempts = new Map();
+  for (const event of events) {
+    if (!event.attempt) continue;
+    const a = { id: event.attempt, ts: event.ts };
+    for (const k of ["task", "text", "result", "lesson", "source", "fixes", "by", "thread", "agent", "model"]) if (event[k] != null && event[k] !== "") a[k] = event[k];
+    attempts.set(a.id, a);
+    if (event.fixes && attempts.has(event.fixes)) attempts.get(event.fixes).fixedBy = a.id;
+  }
+  return [...attempts.values()];
+}
+
+// What was tried on a task, newest first; corrected attempts stay visible, struck through.
+function attemptList(task) {
+  const list = (state?.attempts || []).filter((a) => a.task === task.id).reverse();
+  if (!list.length) return null;
+  return el("div", "attempts",
+    el("div", "attempts-head", `Tried (${list.length})`),
+    ...list.map((a) => el("div", `attempt${a.fixedBy ? " fixed" : ""}`,
+      el("span", `pill r-${a.result}`, a.result),
+      el("span", "attempt-text", a.text,
+        a.lesson ? el("span", "attempt-lesson", ` Lesson: ${a.lesson}`) : null,
+        a.source ? el("span", "attempt-lesson", ` Proof: ${a.source}`) : null,
+        a.fixedBy ? el("span", "attempt-lesson", ` Corrected by ${a.fixedBy}.`) : null),
+      el("span", "attempt-who", `${a.agent || "agent"} · ${dayLabel(a.ts)}`))));
+}
+
 function factStory(event) {
   const who = event.by === "owner" ? "you" : (event.agent || "agent");
   if (event.state === "challenged") return `fact challenged by ${who}: ${event.reason || ""}`;
@@ -3157,7 +3200,7 @@ function factCard(f, types) {
     el("div", "title-wrap", el("span", "dot", f.state === "challenged" ? "?" : (f.state === "dropped" ? "✕" : "•")), el("span", "title", f.text)),
     el("span", "node-right", f.type ? el("span", "wish-tag", f.type) : null, pill));
   const body = f.state === "challenged" && f.reason ? el("div", "node-body", el("div", "node-note", `Doubt: ${f.reason}`)) : null;
-  const metaBits = [factWho(origin), threadRef(origin?.thread), el("span", "", dayLabel(f.created))];
+  const metaBits = [factWho(origin), threadRef(origin?.thread), f.task ? el("span", "", `task ${f.task}`) : null, el("span", "", dayLabel(f.created))];
   if (f.versions.length > 1) metaBits.push(el("span", "", `${f.versions.length} versions`));
   const node = el("div", "node", top, body, el("div", "node-meta", ...metaBits.filter(Boolean)));
   node.onclick = () => toggle(ui.factsOpen, f.id);
@@ -3209,6 +3252,7 @@ function renderFacts(facts) {
 
 function story(event, known) {
   if (event.fact) return factStory(event);
+  if (event.attempt) return `tried on ${event.task} (${event.result}): ${event.text}${event.lesson ? `. Lesson: ${event.lesson}` : ""}`;
   if (event.project) return `tracker started for ${event.project}`;
   if (event.about != null) return "updated project description";
   if (event.ack) return "agent received queued update";

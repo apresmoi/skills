@@ -45,7 +45,7 @@ Ask in the chat first. `T ask ID "Question" --options "a|b" --desc "what each op
 puts a copy on the page. Answers and page clicks reach you at your next turn through the hook
 (or run `T drain`).
 
-## Wishlist and facts
+## Memory: attempts, decisions, facts
 
 - A future idea spotted while working: `T wish ID "Title"`, instead of sidetracking.
 - A verified, lasting fact (hardware behavior, an architecture rule, a measured number):
@@ -53,6 +53,10 @@ puts a copy on the page. Answers and page clicks reach you at your next turn thr
   Read `T facts` before acting on assumptions. Never log guesses.
 - A challenged fact reaches you like a click: check it, then confirm it
   (`T fact ID --status active --note "evidence"`) or correct it (`T fact ID "fixed sentence"`).
+- After a real attempt, worked or not: `T tried TASK "what you tried" --result worked|failed|mixed
+  --lesson "what to remember"`. Failures matter most. Correct one with `--fixes TASK.N`.
+- When the owner decides something in chat: `T decide ID "decision" --note "why"`.
+- Starting a task prints what failed before. Before a risky plan, run `T recall "your plan"`.
 
 ## More
 

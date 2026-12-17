@@ -90,7 +90,7 @@ export function detectAgentName(env = process.env) {
 }
 
 export const FACT_STATES = new Set(["active", "challenged", "dropped"]);
-const FACT_FIELDS = ["text", "type", "source", "state"];
+const FACT_FIELDS = ["text", "type", "source", "state", "task"];
 const FACT_WHO = ["by", "thread", "agent", "model", "reason", "restore"];
 
 // One fact plus every version of it, so any edit can be traced and undone.
@@ -107,6 +107,19 @@ export function applyFact(facts, event) {
   fact.updated = event.ts;
   fact.versions.push(version);
   return fact;
+}
+
+export const ATTEMPT_RESULTS = new Set(["worked", "failed", "mixed"]);
+const ATTEMPT_FIELDS = ["task", "text", "result", "lesson", "source", "fixes", "by", "thread", "agent", "model"];
+
+// Attempts are append-only: a correction is a new attempt that names the one it fixes.
+export function applyAttempt(attempts, event) {
+  const attempt = { id: event.attempt, ts: event.ts };
+  for (const k of ATTEMPT_FIELDS) if (event[k] != null && event[k] !== "") attempt[k] = event[k];
+  attempts.set(attempt.id, attempt);
+  const fixed = event.fixes && attempts.get(event.fixes);
+  if (fixed) fixed.fixedBy = attempt.id;
+  return attempt;
 }
 
 export function detectThread(env = process.env) {
@@ -334,6 +347,7 @@ export class RepoCache {
     this.harness = null;
     this.tasks = new Map();
     this.facts = new Map();
+    this.attempts = new Map();
     this.spend = {};
     this.budgets = {};
     this.worktreeLimit = WORKTREE_LIMIT;
@@ -417,12 +431,13 @@ export class RepoCache {
       if (task.log.length > this.maxTaskLog) task.log.shift();
     }
     if (event.fact) applyFact(this.facts, event);
+    if (event.attempt) applyAttempt(this.attempts, event);
     this.pushRecent(index, event);
   }
 
   pushRecent(index, event) {
     const row = { index, ts: event.ts };
-    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived", "fact", "text", "type", "state", "by", "reason"]) {
+    for (const k of ["project", "about", "id", "title", "parent", "kind", "status", "progress", "note", "model", "agent", "tokens", "ask", "answer", "img", "steer", "ack", "archived", "fact", "text", "type", "state", "by", "reason", "attempt", "task", "result", "lesson"]) {
       if (event[k] != null) row[k] = event[k];
     }
     this.recentEvents.push(row);
@@ -479,6 +494,7 @@ export class RepoCache {
       historyHasMore: historyStart > 0,
       items,
       facts: [...this.facts.values()],
+      attempts: [...this.attempts.values()],
       spend: this.spend,
       budgets: this.budgets,
       pending,
@@ -574,7 +590,7 @@ export function isStalled(task, { beats = null, lastSessMs = 0, anyBeatMs = 0, n
 export function appendRawEvent(tracker, fields, env = process.env) {
   const event = { ts: new Date().toISOString().replace(/\.\d+Z$/, "Z") };
   // Only stamp agent thread on non-click task events so owner clicks never overwrite task.thread.
-  const thread = (fields.id || fields.fact) && !fields.actionId && !fields.ack && fields.by !== "owner" && fields.thread === undefined ? detectThread(env) : undefined;
+  const thread = (fields.id || fields.fact || fields.attempt) && !fields.actionId && !fields.ack && fields.by !== "owner" && fields.thread === undefined ? detectThread(env) : undefined;
   for (const [key, value] of Object.entries(fields)) if (value != null) event[key] = value;
   if (thread) event.thread = thread;
   fs.appendFileSync(path.join(tracker, "events.jsonl"), `${JSON.stringify(event)}\n`);

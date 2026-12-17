@@ -25,6 +25,7 @@ import {
   detectAgentName,
   detectThread,
   drainPending,
+  ATTEMPT_RESULTS,
   FACT_STATES,
   findTracker,
   hubVersion,
@@ -268,6 +269,7 @@ export function fact(tracker, id, text, fields = {}, env = process.env) {
     ...(text ? { text } : {}),
     ...(fields.type != null ? { type: fields.type } : {}),
     ...(fields.source ? { source: fields.source } : {}),
+    ...(fields.task ? { task: fields.task } : {}),
     ...(fields.state ? { state: fields.state } : (!known ? { state: "active" } : {})),
     ...(fields.reason ? { reason: fields.reason } : {}),
     by: "agent",
@@ -294,6 +296,64 @@ export function showFacts(tracker, type = null) {
     for (const f of list) lines.push(`  ${f.state === "challenged" ? "?" : "-"} ${f.id}: ${f.text}${f.state === "challenged" ? ` (challenged: ${f.reason})` : ""}`);
   }
   return lines.join("\n");
+}
+
+// Record what was tried on a task and how it went. Nothing is erased; --fixes adds a correction.
+export function tried(tracker, task, text, fields = {}, env = process.env) {
+  const cache = new RepoCache(tracker);
+  cache.sync();
+  if (!cache.tasks.has(task)) refuse(`task \`${task}\` does not exist`);
+  if (!text) refuse("say what was tried");
+  if (!ATTEMPT_RESULTS.has(fields.result)) refuse("give --result worked, failed or mixed");
+  if (fields.fixes && !cache.attempts.has(fields.fixes)) refuse(`attempt \`${fields.fixes}\` does not exist`);
+  let n = 1;
+  while (cache.attempts.has(`${task}.${n}`)) n++;
+  const event = {
+    attempt: `${task}.${n}`, task, text, result: fields.result,
+    ...(fields.lesson ? { lesson: fields.lesson } : {}),
+    ...(fields.source ? { source: fields.source } : {}),
+    ...(fields.fixes ? { fixes: fields.fixes } : {}),
+    by: "agent",
+    agent: fields.agent || detectAgentName(env) || undefined,
+    ...(fields.model ? { model: fields.model } : {}),
+  };
+  append(tracker, event, env);
+  return event;
+}
+
+const STOP_WORDS = new Set("the and for with that this from into when then than not but are was were has have had our their its out use using via all any can".split(" "));
+const words = (text) => new Set(String(text || "").toLowerCase().match(/[a-z0-9]{3,}/g)?.filter((w) => !STOP_WORDS.has(w)) ?? []);
+
+// Find past attempts, facts and decisions that matter for a plan, most useful first.
+export function recall(tracker, query, { task = null, limit = 8, min = 2 } = {}) {
+  const cache = new RepoCache(tracker);
+  cache.sync();
+  const near = new Set(task ? [task, cache.tasks.get(task)?.parent].filter(Boolean) : []);
+  const want = words(query);
+  const score = (text, linked) => {
+    let s = 0;
+    for (const w of words(text)) if (want.has(w)) s++;
+    return s + (linked && near.has(linked) ? 3 : 0);
+  };
+  const hits = [];
+  for (const a of cache.attempts.values()) {
+    if (a.fixedBy) continue;
+    const s = score(`${a.text} ${a.lesson || ""} ${cache.tasks.get(a.task)?.title || ""}`, a.task);
+    if (s >= min) hits.push({ s: s + (a.result === "worked" ? 0 : 1), line: `${a.result === "failed" ? "WARNING, failed before" : `tried (${a.result})`}: ${a.text}${a.lesson ? ` -> lesson: ${a.lesson}` : ""} [${a.id}]` });
+  }
+  for (const f of cache.facts.values()) {
+    if (f.state === "dropped") continue;
+    const s = score(`${f.text} ${f.type}`, f.task);
+    if (s >= min) hits.push({ s: s + (f.type === "decision" ? 1 : 0), line: `${f.type === "decision" ? "owner decided" : "fact"}${f.state === "challenged" ? " (challenged)" : ""}: ${f.text} [${f.id}]` });
+  }
+  return hits.sort((x, y) => y.s - x.s).slice(0, limit).map((h) => h.line);
+}
+
+function recallFor(tracker, id) {
+  const task = fold(read(tracker)).get(id);
+  if (!task || task.status !== "working") return "";
+  const lines = recall(tracker, `${task.title} ${task.desc || ""} ${task.note || ""}`, { task: id, limit: 5 });
+  return lines.length ? `\nBefore you start, the tracker remembers:\n${lines.map((l) => `- ${l}`).join("\n")}` : "";
 }
 
 // Move finished work off the Work tab into History. A task archives only when it and every branch under it are done or dropped.
@@ -752,6 +812,10 @@ const USAGE = `usage:
   track.mjs fact ID ["TEXT"] [--type T] [--source S] [--status active|challenged|dropped] [--note WHY]
                                                log or update a project fact (every version is kept)
   track.mjs facts [--type T]                   print the live facts by type
+  track.mjs tried TASK "WHAT" --result worked|failed|mixed [--lesson L] [--source PROOF] [--fixes ATTEMPT]
+                                               record an attempt on a task (never erased)
+  track.mjs decide ID "DECISION" [--note WHY] [--task T]  record an owner decision (a fact of type decision)
+  track.mjs recall "PLAN" [--task T]           past attempts, facts and decisions that matter for a plan
   track.mjs drain [--thread ID] [--all]        claim and print queued clicks/answers exact-once
   track.mjs inbox [--thread ID] [--all]        wait for the owner's answers, print them, exit
   track.mjs watch [--thread ID] [--all]        wait for answers or steering clicks, print, exit
@@ -771,7 +835,7 @@ async function main() {
     allowPositionals: true,
     options: {
       ...Object.fromEntries(
-        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise", "type", "source"]
+        ["name", "about", "parent", "status", "note", "desc", "agent", "model", "tokens", "pr", "progress", "options", "port", "img", "caption", "until", "after", "blocker", "tag", "thread", "level", "scope", "import", "from-depcruise", "type", "source", "result", "lesson", "fixes", "task"]
           .map((name) => [name, { type: "string" }]),
       ),
       all: { type: "boolean" },
@@ -912,10 +976,27 @@ async function main() {
   } else if (command === "fact" && (rest.length === 1 || rest.length === 2)) {
     fact(tracker, rest[0], rest[1], {
       type: values.type, source: values.source, state: values.status, reason: values.note,
-      agent: values.agent, model: values.model,
+      task: values.task, agent: values.agent, model: values.model,
     });
     await ensureHub();
     console.log(showFacts(tracker));
+    return;
+  } else if (command === "decide" && rest.length === 2) {
+    fact(tracker, rest[0], rest[1], { type: "decision", source: "owner", reason: values.note, task: values.task, model: values.model });
+    await ensureHub();
+    console.log(showFacts(tracker, "decision"));
+    return;
+  } else if (command === "tried" && rest.length === 2) {
+    const event = tried(tracker, rest[0], rest[1], {
+      result: values.result, lesson: values.lesson, source: values.source, fixes: values.fixes,
+      agent: values.agent, model: values.model,
+    });
+    await ensureHub();
+    console.log(`recorded ${event.attempt}: ${event.result}`);
+    return;
+  } else if (command === "recall" && rest.length === 1) {
+    const lines = recall(tracker, rest[0], { task: values.task });
+    console.log(lines.length ? lines.map((l) => `- ${l}`).join("\n") : "nothing on record for that");
     return;
   } else if (command === "facts" && !rest.length) {
     console.log(showFacts(tracker, values.type));
@@ -932,6 +1013,11 @@ async function main() {
     if (hub && !hadHub) writeOfflineSnapshot(tracker);
   }
   console.log(show(tracker));
+  // Recall before work: starting a task prints what the tracker already knows about it.
+  if ((command === "add" || command === "set") && rest[0]) {
+    const memory = recallFor(tracker, rest[0]);
+    if (memory) console.log(memory);
+  }
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

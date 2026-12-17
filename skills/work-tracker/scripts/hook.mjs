@@ -172,12 +172,21 @@ export function isLookOnly(rawArgs) {
 }
 
 // Returns the previous turn on a new prompt, so a missed report can be asked for then.
-export function recordTurn(key, eventName, { kind, rawArgs }, env = process.env) {
+// Agents with a Stop hook mark the end of each turn; a prompt that arrives before that end is
+// the owner typing mid-turn, so it joins the running turn and owes nothing yet.
+const STOP_AGENTS = new Set(["claude", "codex"]);
+export function recordTurn(key, eventName, { kind, rawArgs, agent = "claude" }, env = process.env) {
   if (eventName === "UserPromptSubmit") {
     const prev = readTurn(key, env);
+    if (prev && prev.ended === false) return null;
     pruneTurns(env);
-    writeTurn(key, { start: new Date().toISOString(), work: false, reported: false }, env);
+    writeTurn(key, { start: new Date().toISOString(), work: false, reported: false, ...(STOP_AGENTS.has(agent) ? { ended: false } : {}) }, env);
     return prev;
+  }
+  if (eventName === "Stop") {
+    const turn = readTurn(key, env);
+    if (turn) writeTurn(key, { ...turn, ended: true }, env);
+    return turn;
   }
   if (!/^PostToolUse/.test(eventName)) return;
   const turn = readTurn(key, env) || { start: new Date().toISOString(), work: false, reported: false };
@@ -246,7 +255,7 @@ async function main() {
     || null;
   if (eventName === "Stop") {
     // Never block the final reply; only flag this thread's working tasks for the owner.
-    if (turnKey) try { markIdle(readTurn(turnKey, process.env), tracker, thread); } catch {}
+    if (turnKey) try { markIdle(recordTurn(turnKey, "Stop", { agent }), tracker, thread); } catch {}
     return;
   }
 
@@ -258,7 +267,7 @@ async function main() {
   let reminder = "";
   if (turnKey) {
     try {
-      const prev = recordTurn(turnKey, eventName, { kind, rawArgs });
+      const prev = recordTurn(turnKey, eventName, { kind, rawArgs, agent });
       if (eventName === "UserPromptSubmit") reminder = owedReminder(prev, tracker, detectThread(process.env));
     } catch {}
   }

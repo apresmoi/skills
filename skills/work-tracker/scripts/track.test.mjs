@@ -1006,25 +1006,31 @@ test("a turn that worked without reporting gets one reminder at the next prompt,
     cwd: root, env, input: JSON.stringify({ cwd: root, session_id: "turn1", ...input }), encoding: "utf8",
   });
   const prompt = (args = []) => runHook({ hook_event_name: "UserPromptSubmit", prompt: "go" }, args);
+  const stop = (args = []) => runHook({ hook_event_name: "Stop" }, args);
+  const edit = () => runHook({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "a.js" } });
   add(tracker, "builder", "Builder booleans", { status: "working" }, env);
 
   // Talk-only and read-only turns owe nothing.
   assert.equal(prompt(), "", "no note on every prompt");
   runHook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "a.js" } });
   runHook({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "lsof -nP -iTCP:7777 >/dev/null && echo busy | head; git status" } });
+  assert.equal(stop(), "");
   assert.equal(prompt(), "");
 
   // Work without a report: the stop is never blocked, the next prompt carries one reminder.
-  runHook({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "a.js" } });
-  assert.equal(runHook({ hook_event_name: "Stop" }), "", "the final reply is never sent back");
+  edit();
+  assert.equal(prompt(), "", "a message typed mid-turn joins the running turn and owes nothing yet");
+  assert.equal(stop(), "", "the final reply is never sent back");
   const out = prompt();
   assert.match(out, /Tracker reminder/);
   assert.match(out, /builder \(working\): Builder booleans/);
+  stop();
   assert.equal(prompt(), "", "only once");
 
   // Reporting through the tracker clears it, for Codex shell calls too.
   runHook({ hook_event_name: "PostToolUse", tool_name: "shell", tool_input: { command: ["bash", "-lc", "npm test"] } }, ["--agent", "codex"]);
   runHook({ hook_event_name: "PostToolUse", tool_name: "shell", tool_input: { command: ["bash", "-lc", "node track.mjs set builder done"] } }, ["--agent", "codex"]);
+  stop(["--agent", "codex"]);
   assert.equal(prompt(["--agent", "codex"]), "");
 });
 
@@ -1053,6 +1059,31 @@ test("a turn that ends without a report flags its thread's working tasks until t
   const recent = new Date(now - 60 * 1000).toISOString();
   assert.equal(isStalled(task("theirs"), { beats: [{ thread: "th-a", at: recent }], lastSessMs: now, anyBeatMs: now, now }), true);
   assert.equal(isStalled(task("theirs"), { beats: [{ thread: "th-b", at: recent }], now }), false);
+});
+
+test("attempts, decisions and recall: an agent starting work hears what failed before", async () => {
+  const { tried, recall } = await import("./track.mjs");
+  add(tracker, "spp", "Print over Bluetooth SPP on macOS", { status: "planned" }, env);
+  const first = tried(tracker, "spp", "Open /dev/cu.PM290 from the terminal", { result: "failed", lesson: "macOS needs the LaunchServices helper app" }, env);
+  assert.equal(first.attempt, "spp.1");
+  assert.throws(() => tried(tracker, "spp", "x", { result: "maybe" }, env), /worked, failed or mixed/);
+  assert.throws(() => tried(tracker, "nope", "x", { result: "failed" }, env), /does not exist/);
+  fact(tracker, "spp-helper", "Use the helper app for SPP on macOS", { type: "decision", source: "owner", task: "spp" }, env);
+
+  const lines = recall(tracker, "open the PM290 terminal device on macOS", { task: "spp" });
+  assert.match(lines[0], /WARNING, failed before: Open \/dev\/cu\.PM290.*lesson: macOS needs/);
+  assert.ok(lines.some((l) => /owner decided: Use the helper app/.test(l)));
+  assert.deepEqual(recall(tracker, "unrelated sourdough baking"), []);
+
+  // A correction keeps the original but hides it from recall.
+  tried(tracker, "spp", "Open /dev/cu.PM290 after pairing", { result: "worked", fixes: "spp.1" }, env);
+  const c = new RepoCache(tracker); c.sync();
+  assert.equal(c.attempts.get("spp.1").fixedBy, "spp.2");
+  assert.ok(!recall(tracker, "open the PM290 terminal device", { task: "spp" }).some((l) => /WARNING/.test(l)));
+
+  // Starting the task prints the memory, by default.
+  const out = execFileSync(process.execPath, [TRACK_BIN, "set", "spp", "working"], { cwd: root, env, encoding: "utf8" });
+  assert.match(out, /Before you start, the tracker remembers:/);
 });
 
 test("only shell commands that change things count as work", async () => {
