@@ -376,6 +376,12 @@ export class RepoCache {
         });
       }
       const task = this.tasks.get(event.id);
+      // The agent's turn ended without a report: flag the task, but it is not news, so lastTs stays.
+      if (event.idle) {
+        task.idle = event.ts;
+        return;
+      }
+      delete task.idle;
       if (event.status) {
         delete task.ask;
         delete task.answer;
@@ -483,7 +489,7 @@ export class RepoCache {
     };
   }
 
-  summary({ slug, usage = null, heartbeatAt = null, now = Date.now() } = {}) {
+  summary({ slug, usage = null, heartbeatAt = null, beats = null, now = Date.now() } = {}) {
     this.sync();
     const all = [...this.tasks.values()].filter((t) => t.kind !== "wish");
     const wishes = [...this.tasks.values()].filter((t) => t.kind === "wish" && t.status !== "pruned");
@@ -496,11 +502,7 @@ export class RepoCache {
     const sessions = usage?.rows ?? [];
     const lastSessMs = sessions.reduce((max, row) => Math.max(max, Date.parse(row.last || "") || 0), 0);
     const hbMs = heartbeatAt ? Date.parse(heartbeatAt) || 0 : 0;
-    const stalled = working.filter((t) => {
-      const lastEvMs = t.lastTs ? Date.parse(t.lastTs) || 0 : 0;
-      const newest = Math.max(lastEvMs, lastSessMs, hbMs);
-      return newest > 0 && now - newest >= STALL_MS;
-    });
+    const stalled = working.filter((t) => isStalled(t, { beats, lastSessMs, anyBeatMs: hbMs, now }));
     const reportedTok = Object.values(this.spend).reduce((s, n) => s + n, 0);
     const sessionTok = sessions.reduce((s, r) => s + (r.input || 0) + (r.output || 0), 0);
     const highlights = [];
@@ -552,6 +554,21 @@ export function readEventsPage(tracker, { before = Infinity, limit = 100 } = {})
     try { events.push({ index: i, ...JSON.parse(lines[i]) }); } catch {}
   }
   return { events, total: lines.length, start, end, hasMore: start > 0 };
+}
+
+// A working task is stalled when its agent stopped without reporting, or nothing came from its
+// own thread for STALL_MS. Repo-wide signals only count for tasks with no known thread, or one
+// busy session would hide every other agent's silence.
+export function isStalled(task, { beats = null, lastSessMs = 0, anyBeatMs = 0, now = Date.now() } = {}) {
+  if (task.status !== "working" || task.kind === "wish") return false;
+  if (task.idle) return true;
+  let newest = task.lastTs ? Date.parse(task.lastTs) || 0 : 0;
+  if (task.thread) {
+    for (const hb of beats || []) if (hb.thread === task.thread) newest = Math.max(newest, Date.parse(hb.at) || 0);
+  } else {
+    newest = Math.max(newest, lastSessMs, anyBeatMs);
+  }
+  return newest > 0 && now - newest >= STALL_MS;
 }
 
 export function appendRawEvent(tracker, fields, env = process.env) {

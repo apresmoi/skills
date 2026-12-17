@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   RepoCache,
+  appendRawEvent,
   detectThread,
   drainPending,
   findTracker,
@@ -165,6 +166,7 @@ export function isLookOnly(rawArgs) {
     if (!words.length || /^(for|done|fi|esac)$/.test(words[0])) return true;
     const head = path.basename(words[0]);
     if (head === "git") return LOOK_GIT.test(words.find((w, i) => i > 0 && !w.startsWith("-")) || "");
+    if (head === "curl") return !/\s(-[XdFTo]|--data|--form|--upload-file|--output|--request)\b/.test(` ${part}`);
     return LOOK_CMDS.has(head);
   });
 }
@@ -202,6 +204,18 @@ export function owedReminder(prev, tracker, thread = null) {
   ].filter(Boolean).join("\n");
 }
 
+// A turn that worked without reporting leaves its working tasks flagged until the agent reports.
+export function markIdle(turn, tracker, thread, env = process.env) {
+  if (!thread || !turn?.work || turn.reported) return [];
+  const cache = new RepoCache(tracker);
+  cache.sync();
+  const ids = [...cache.tasks.values()]
+    .filter((t) => t.kind !== "wish" && t.status === "working" && t.thread === thread && !t.idle)
+    .map((t) => t.id);
+  for (const id of ids) appendRawEvent(tracker, { id, idle: true, thread }, env);
+  return ids;
+}
+
 async function main() {
   let payload = null;
   try {
@@ -225,13 +239,17 @@ async function main() {
   }
 
   const turnKey = payload?.session_id || payload?.conversationId || detectThread(process.env);
-  if (eventName === "Stop") return; // older installs still call on Stop; never block the final reply
-
-  const thread = payload?.conversationId
+  const thread = detectThread(process.env)
+    || payload?.conversationId
     || payload?.session_id
     || process.env.GROK_SESSION_ID
-    || detectThread(process.env)
     || null;
+  if (eventName === "Stop") {
+    // Never block the final reply; only flag this thread's working tasks for the owner.
+    if (turnKey) try { markIdle(readTurn(turnKey, process.env), tracker, thread); } catch {}
+    return;
+  }
+
   const tool = payload?.toolCall?.name || payload?.tool_name || null;
   const rawArgs = payload?.toolCall?.args || payload?.tool_input || {};
   const files = extractFiles(rawArgs);

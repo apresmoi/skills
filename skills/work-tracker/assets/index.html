@@ -2516,6 +2516,8 @@ function fold(events) {
       tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kind: "task", tokens: 0, kids: [], log: [] });
     }
     const task = tasks.get(event.id);
+    if (event.idle) { task.idle = event.ts; continue; }
+    delete task.idle;
     if (event.status) {
       delete task.ask;
       delete task.answer;
@@ -2623,16 +2625,17 @@ function tomorrowIso() {
 
 function stalledMs(task) {
   if (task.kind === "wish" || task.status !== "working") return null;
+  // Same rule as isStalled in store.mjs: a task with a thread only counts its own thread's signals.
   const lastEv = task.lastTs || task.log.at(-1)?.ts;
   const lastEvMs = lastEv ? Date.parse(lastEv) : 0;
-  const sessions = state?.usage?.rows ?? [];
-  const lastSessMs = sessions.reduce((max, row) => Math.max(max, Date.parse(row.last || "") || 0), 0);
+  if (task.idle) return Date.now() - (lastEvMs || Date.parse(task.idle));
   const hbs = state?.heartbeats ?? [];
-  const lastHbMs = hbs.reduce((max, hb) => {
-    if (task.thread && hb.thread && hb.thread !== task.thread) return max;
-    return Math.max(max, Date.parse(hb.at || "") || 0);
-  }, 0);
-  const newest = Math.max(lastEvMs, lastSessMs, lastHbMs);
+  const sessions = state?.usage?.rows ?? [];
+  const newest = task.thread
+    ? hbs.reduce((max, hb) => hb.thread === task.thread ? Math.max(max, Date.parse(hb.at || "") || 0) : max, lastEvMs)
+    : Math.max(lastEvMs,
+      sessions.reduce((max, row) => Math.max(max, Date.parse(row.last || "") || 0), 0),
+      hbs.reduce((max, hb) => Math.max(max, Date.parse(hb.at || "") || 0), 0));
   if (!newest) return null;
   const silent = Date.now() - newest;
   return silent >= STALL_MS ? silent : null;
@@ -6851,7 +6854,7 @@ function render() {
       document.querySelector(`li[data-id="${CSS.escape(task.id)}"]`)?.scrollIntoView({ block: "center" });
     };
     return el("div", "stall-row",
-      el("span", "", el("span", "go-title", `Stalled: ${task.title}`), el("span", "go-note", `silent ${span(silent)}`)),
+      el("span", "", el("span", "go-title", `${task.idle ? "Stopped without an update" : "Stalled"}: ${task.title}`), el("span", "go-note", `last update ${span(silent)} ago`)),
       el("span", "stall-btns", pauseBtn, openBtn));
   };
 

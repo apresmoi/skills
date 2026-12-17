@@ -180,7 +180,7 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 - **All-Repos Switcher & Overview:** switch between any tracked project or open the cross-repo exception dashboard sorted by what needs your eye.
 - **Lean & live:** receives Server-Sent Events from the shared local hub and loads pre-folded snapshots (never re-parsing full JSONL histories on every refresh), with on-demand older history pagination.
 - **Harness-matched skins:** matches T3 Code, Cursor, VS Code, or Claude automatically, with a top-right skin switcher (including T3 Light, Warm Paper, and Terminal).
-- **Waiting on you / calm bar:** surfaces decisions and stalled working tasks (>20m silent without heartbeats or logs) at the top, or shows a quiet All clear bar when nothing needs you.
+- **Waiting on you / calm bar:** surfaces decisions and stalled working tasks at the top: a task is stalled when its agent ended a turn without reporting, or when nothing came from its own thread for 20 minutes, or shows a quiet All clear bar when nothing needs you.
 - **Durable one-click steering:** Pause, Resume, Snooze +1d, Wake now, Promote to Next, Prune, and Steer buttons save immediately and display `queued for agent` until acknowledged.
 - **Work shows live work only:** archived tasks, and anything finished over a day ago, move to History; a toggle at the bottom shows them again.
 - **Work, Flow map, Wishlist, History, Spending:** compact narrow-pane cards, progressive disclosure sub-tabs (`Summary | Log | Details`), clickable visual captures, SVG flow graph, separate wishlist catalog, paginated history, and token spend.

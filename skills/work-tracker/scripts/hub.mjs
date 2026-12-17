@@ -665,6 +665,7 @@ const server = http.createServer(async (req, res) => {
           slug: reg.slug,
           usage,
           heartbeatAt: latestHeartbeat(reg.slug),
+          beats: activeHeartbeats(reg.slug),
         }),
         worktrees: worktreeInfo(entry),
       };
@@ -855,6 +856,13 @@ function removeOwnServerFile() {
 function shutdown(code = 0) {
   if (closing) return;
   closing = true;
+  // Arm the hard exit first: if any cleanup step throws, the hub still goes away.
+  setTimeout(() => process.exit(code), 500).unref();
+  try { closeAll(); } catch {}
+  server.close(() => process.exit(code));
+}
+
+function closeAll() {
   clearInterval(sweepTimer);
   clearInterval(pingTimer);
   clearInterval(idleTimer);
@@ -868,8 +876,6 @@ function shutdown(code = 0) {
   sseClients.clear();
   removeOwnServerFile();
   try { server6?.close(); } catch {}
-  server.close(() => process.exit(code));
-  setTimeout(() => process.exit(code), 500).unref();
 }
 
 // Lightweight stat sweep ONLY while browser tabs are actively connected via SSE.
@@ -907,7 +913,7 @@ const idleTimer = setInterval(() => {
 idleTimer.unref();
 
 process.once("SIGINT", () => shutdown(0));
-process.once("SIGTERM", () => shutdown(0));
+process.on("SIGTERM", () => shutdown(0));
 
 let server6 = null;
 function listen(port, allowFallback) {

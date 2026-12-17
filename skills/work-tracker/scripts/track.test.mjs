@@ -1028,12 +1028,39 @@ test("a turn that worked without reporting gets one reminder at the next prompt,
   assert.equal(prompt(["--agent", "codex"]), "");
 });
 
+test("a turn that ends without a report flags its thread's working tasks until the agent reports", async () => {
+  const { markIdle } = await import("./hook.mjs");
+  const { isStalled } = await import("./store.mjs");
+  const mine = { ...env, T3CODE_THREAD_ID: "th-a" };
+  add(tracker, "mine", "My task", { status: "working" }, mine);
+  add(tracker, "theirs", "Their task", { status: "working" }, { ...env, T3CODE_THREAD_ID: "th-b" });
+  const task = (id) => { const c = new RepoCache(tracker); c.sync(); return c.tasks.get(id); };
+
+  assert.deepEqual(markIdle({ work: true, reported: true }, tracker, "th-a", env), [], "a reported turn flags nothing");
+  assert.deepEqual(markIdle({ work: false }, tracker, "th-a", env), [], "a talk-only turn flags nothing");
+  const before = task("mine").lastTs;
+  assert.deepEqual(markIdle({ work: true, reported: false }, tracker, "th-a", env), ["mine"], "only this thread's tasks");
+  assert.ok(task("mine").idle);
+  assert.equal(task("mine").lastTs, before, "a flag is not news");
+  assert.equal(isStalled(task("mine")), true);
+  assert.deepEqual(markIdle({ work: true }, tracker, "th-a", env), [], "never flagged twice");
+
+  change(tracker, "mine", { note: "still running the build" }, mine);
+  assert.equal(task("mine").idle, undefined, "any report clears the flag");
+
+  // Another thread's activity must not hide a silent task; its own thread's activity does.
+  const now = Date.parse(task("theirs").lastTs) + 30 * 60 * 1000;
+  const recent = new Date(now - 60 * 1000).toISOString();
+  assert.equal(isStalled(task("theirs"), { beats: [{ thread: "th-a", at: recent }], lastSessMs: now, anyBeatMs: now, now }), true);
+  assert.equal(isStalled(task("theirs"), { beats: [{ thread: "th-b", at: recent }], now }), false);
+});
+
 test("only shell commands that change things count as work", async () => {
   const { isLookOnly } = await import("./hook.mjs");
-  for (const c of ["ls -la", "git log --oneline -3", "git fetch -q && git status -sb | head; git log --oneline origin/main -1", "grep -n x a.js | head", "for p in 1 2; do lsof -i:$p >/dev/null && echo y; done"]) {
+  for (const c of ["ls -la", "git log --oneline -3", "git fetch -q && git status -sb | head; git log --oneline origin/main -1", "grep -n x a.js | head", "for p in 1 2; do lsof -i:$p >/dev/null && echo y; done", "curl -s http://127.0.0.1:7777/health"]) {
     assert.equal(isLookOnly({ command: c }), true, c);
   }
-  for (const c of ["npm test", "git commit -m x", "echo hi > a.txt", "sed -i '' s/a/b/ f", "rm -rf x", "for f in *; do rm $f; done"]) assert.equal(isLookOnly({ command: c }), false, c);
+  for (const c of ["npm test", "git commit -m x", "echo hi > a.txt", "sed -i '' s/a/b/ f", "rm -rf x", "for f in *; do rm $f; done", "curl -X POST http://x", "curl -o out.bin http://x"]) assert.equal(isLookOnly({ command: c }), false, c);
   assert.equal(isLookOnly({ command: ["bash", "-lc", "cat a"] }), true);
 });
 
