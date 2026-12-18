@@ -548,9 +548,18 @@ function buildActivityMaps(root, worktrees, heartbeats = [], workingTasks = []) 
     }
   };
 
+  // Agents report paths as they typed them; resolve symlinks (macOS /var -> /private/var) like root was.
+  const realOf = (p) => {
+    try { return fs.realpathSync(p); } catch {
+      const dir = path.dirname(p);
+      return dir === p ? p : path.join(realOf(dir), path.basename(p));
+    }
+  };
   const relativize = (rawPath) => {
     if (!rawPath || typeof rawPath !== "string") return null;
-    const abs = path.resolve(root, rawPath);
+    const typed = path.resolve(root, rawPath);
+    const inside = (p) => { const rel = path.relative(root, p); return rel && !rel.startsWith("..") && !path.isAbsolute(rel); };
+    const abs = inside(typed) || wtPaths.some((wp) => !path.relative(wp, typed).startsWith("..")) ? typed : realOf(typed);
     for (const wp of wtPaths) {
       const wtRel = toPosix(path.relative(wp, abs));
       if (wtRel && !wtRel.startsWith("..") && !path.isAbsolute(wtRel)) return wtRel;

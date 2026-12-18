@@ -2533,23 +2533,7 @@ function parseState(payload) {
       heartbeats: Array.isArray(payload.heartbeats) ? payload.heartbeats : [],
     };
   }
-  const folded = fold(payload.events || []);
-  return {
-    ...folded,
-    facts: foldFacts(payload.events || []),
-    attempts: foldAttempts(payload.events || []),
-    workflows: [...new Map((payload.events || []).filter((e) => e.workflow)
-      .map((e) => [e.workflow, { id: e.workflow, title: e.title || e.workflow, desc: e.desc || "", steps: e.steps || [], edges: e.edges || [], ts: e.ts, agent: e.agent }])).values()],
-    pending: [],
-    pendingByTask: new Map(),
-    recentEvents: (payload.events || []).map((ev, index) => ({ index, ...ev })),
-    historyStart: 0,
-    historyHasMore: false,
-    totalEvents: (payload.events || []).length,
-    lastTs: payload.events?.at(-1)?.ts || null,
-    usage: window.TRACKER_USAGE || null,
-    heartbeats: [],
-  };
+  return null;
 }
 
 function setData(payload) {
@@ -2560,60 +2544,6 @@ function setData(payload) {
   }
   state = parseState(payload);
   read = Date.now();
-}
-
-// Replay the history into the current state of every task, in creation order.
-function fold(events) {
-  const tasks = new Map();
-  const spend = {};
-  const budgets = {};
-  for (const event of events) {
-    if (event.budget) budgets[event.budget.provider] = event.budget.tokens;
-    if (!event.id) continue;
-    if (!tasks.has(event.id)) {
-      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kind: "task", tokens: 0, kids: [], log: [] });
-    }
-    const task = tasks.get(event.id);
-    if (event.idle) { task.idle = event.ts; continue; }
-    delete task.idle;
-    if (event.status) {
-      delete task.ask;
-      delete task.answer;
-      if (!CLOSED.has(event.status)) delete task.archived;
-      if (event.status === "working" || event.status === "done" || event.status === "dropped") {
-        delete task.until;
-        delete task.after;
-        delete task.blocker;
-      }
-    }
-    for (const field of FIELDS) {
-      if (event[field] != null) {
-        if (field === "until" && event.until === "") delete task.until;
-        else if (field === "blocker" && event.blocker === "") delete task.blocker;
-        else if (field === "after" && Array.isArray(event.after) && !event.after.length) delete task.after;
-        else task[field] = event[field];
-      }
-    }
-    if (event.tokens) {
-      const who = provider(event.model || task.model);
-      task.tokens += event.tokens;
-      spend[who] = (spend[who] || 0) + event.tokens;
-    }
-    if (event.status === "working" && !task.started) task.started = event.ts;
-    if (event.status) task.ended = event.status === "working" ? null : event.ts;
-    task.log.push(event);
-  }
-  const roots = [];
-  const wishes = [];
-  for (const task of tasks.values()) {
-    if (task.kind === "wish") {
-      wishes.push(task);
-      continue;
-    }
-    const parent = tasks.get(task.parent);
-    (parent && parent.kind !== "wish" ? parent.kids : roots).push(task);
-  }
-  return { tasks, roots, wishes, spend, budgets };
 }
 
 function leaves(task) {
@@ -3064,40 +2994,7 @@ function renderWishlist(wishes, tasks) {
 }
 
 // Facts: what the project knows, who logged each one and where, and every version of it.
-// Mirrors applyFact in store.mjs for offline pages that fold raw events.
-function foldFacts(events) {
-  const facts = new Map();
-  for (const event of events) {
-    if (!event.fact) continue;
-    let fact = facts.get(event.fact);
-    if (!fact) {
-      fact = { id: event.fact, text: "", type: "", source: "", state: "active", created: event.ts, versions: [] };
-      facts.set(event.fact, fact);
-    }
-    const version = { ts: event.ts };
-    for (const k of ["text", "type", "source", "state", "by", "thread", "agent", "model", "reason", "restore"]) {
-      if (event[k] != null && event[k] !== "") version[k] = event[k];
-    }
-    for (const k of ["text", "type", "source", "state"]) if (event[k] != null) fact[k] = event[k];
-    if (event.state) fact.reason = event.state === "active" ? "" : (event.reason || "");
-    fact.updated = event.ts;
-    fact.versions.push(version);
-  }
-  return [...facts.values()];
-}
 
-// Mirrors applyAttempt in store.mjs: append-only, a correction marks the attempt it fixes.
-function foldAttempts(events) {
-  const attempts = new Map();
-  for (const event of events) {
-    if (!event.attempt) continue;
-    const a = { id: event.attempt, ts: event.ts };
-    for (const k of ["task", "text", "result", "lesson", "source", "fixes", "by", "thread", "agent", "model"]) if (event[k] != null && event[k] !== "") a[k] = event[k];
-    attempts.set(a.id, a);
-    if (event.fixes && attempts.has(event.fixes)) attempts.get(event.fixes).fixedBy = a.id;
-  }
-  return [...attempts.values()];
-}
 
 // What was tried on a task, newest first; corrected attempts stay visible, struck through.
 function attemptList(task) {
@@ -7653,12 +7550,16 @@ let threadsAt = 0;
 async function fetchActiveRepo() {
   if (!hubConfig || !activeSlug) return false;
   try {
-    const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}`), {
+    // Ask only for what changed since the copy we hold; the hub sends everything when it cannot tell.
+    const base = data?.slug === activeSlug && data?.epoch ? data : null;
+    const res = await fetch(hubUrl(`/api/repo/${encodeURIComponent(activeSlug)}`, base ? { since: base.rev, epoch: base.epoch, have: Object.entries(base.tags || {}).map((pair) => pair.join(":")).join(",") } : {}), {
       headers: hubHeaders(),
       signal: AbortSignal.timeout(30000),
     });
     if (!res.ok) return false;
-    const snap = await res.json();
+    const got = await res.json();
+    if (got.mode === "delta" && (data !== base || got.since !== base.rev)) return fetchActiveRepo();
+    const snap = got.mode === "delta" ? mergeDelta(base, got) : got;
     cacheSave(`repo:${activeSlug}`, snap);
     hubConnected = true;
     setData(snap);
@@ -7668,6 +7569,17 @@ async function fetchActiveRepo() {
   } catch {
     return false;
   }
+}
+
+function mergeDelta(base, delta) {
+  const merge = (old = [], fresh = []) => {
+    const byId = new Map(old.map((x) => [x.id, x]));
+    for (const x of fresh) byId.set(x.id, x);
+    return [...byId.values()];
+  };
+  return { ...base, ...delta, mode: "snapshot", since: undefined,
+    items: merge(base.items, delta.items), facts: merge(base.facts, delta.facts),
+    attempts: merge(base.attempts, delta.attempts), workflows: merge(base.workflows, delta.workflows) };
 }
 
 function connectStream() {

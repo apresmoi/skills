@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   DIR,
-  FIELDS,
   GLYPH,
   MEDIA_EXT,
   Refused,
@@ -85,36 +84,9 @@ export function read(tracker) {
   return lines.filter((line) => line.trim()).map((line) => JSON.parse(line));
 }
 
-// Replay the history into the current state of every task and wish, in creation order.
+// Replay the history into the current state of every task and wish, with the hub's own rules.
 export function fold(events) {
-  const tasks = new Map();
-  for (const event of events) {
-    if (!event.id) continue;
-    if (!tasks.has(event.id)) {
-      tasks.set(event.id, { id: event.id, title: event.id, parent: null, status: "planned", kind: "task", tokens: 0 });
-    }
-    const task = tasks.get(event.id);
-    if (event.status) {
-      delete task.ask;
-      delete task.answer;
-      if (event.status !== "done" && event.status !== "dropped") delete task.archived;
-      if (event.status === "working" || event.status === "done" || event.status === "dropped") {
-        delete task.until;
-        delete task.after;
-        delete task.blocker;
-      }
-    }
-    for (const field of FIELDS) {
-      if (event[field] != null) {
-        if (field === "until" && event.until === "") delete task.until;
-        else if (field === "blocker" && event.blocker === "") delete task.blocker;
-        else if (field === "after" && Array.isArray(event.after) && !event.after.length) delete task.after;
-        else task[field] = event[field];
-      }
-    }
-    task.tokens += event.tokens ?? 0;
-  }
-  return tasks;
+  return RepoCache.fromEvents(events).tasks;
 }
 
 // Agent session tokens, counted since the tracker started using shared state cache.
@@ -192,7 +164,7 @@ export function init(root, name, env = process.env, aboutText) {
   } else if (aboutText != null) {
     append(tracker, { about: aboutText }, env);
   } else {
-    writeOfflineSnapshot(tracker, { env });
+    writeOfflineSnapshot(tracker, { env, force: true });
   }
   const reg = registerRepo(tracker, name, env);
   return { tracker, fresh, ignored: exclude(root), slug: reg.slug };
@@ -217,6 +189,13 @@ export function add(tracker, id, title, fields = {}, env = process.env) {
   if (fields.parent && !tasks.has(fields.parent)) refuse(`parent \`${fields.parent}\` does not exist`);
   const next = prepareFields(tracker, fields, tasks);
   append(tracker, { id, title, kind: "task", status: "planned", ...next }, env);
+  // An agent that names its own task replaces the chat task the hook opened for this thread.
+  const thread = next.thread ?? detectThread(env);
+  for (const t of tasks.values()) {
+    if (thread && t.auto && t.thread === thread && !["done", "dropped"].includes(t.status)) {
+      append(tracker, { id: t.id, status: "dropped", note: `continued as ${id}`, archived: true }, env);
+    }
+  }
 }
 
 export function change(tracker, id, fields, env = process.env) {
@@ -540,7 +519,7 @@ export async function ensureHub(env = process.env) {
 async function waitForQueue(tracker, { kinds = null, thread, all = false, env = process.env } = {}) {
   const effectiveThread = all ? null : (thread !== undefined ? thread : detectThread(env));
   const hub = await ensureHub(env);
-  if (hub) writeOfflineSnapshot(tracker, { env });
+  if (hub) writeOfflineSnapshot(tracker, { env, force: true });
 
   const immediate = drainPending(tracker, { thread: effectiveThread, all, kinds, env });
   if (immediate.length) return immediate;
@@ -929,7 +908,7 @@ async function main() {
     if (!hub) refuse("could not start local hub");
     const found = findTracker(process.cwd());
     if (found) {
-      const { reg } = writeOfflineSnapshot(found);
+      const { reg } = writeOfflineSnapshot(found, { force: true });
       console.log(`repo:     ${HUB_HOST}:${hub.port}/?repo=${encodeURIComponent(reg.slug)}`);
     }
     console.log(`overview: ${HUB_HOST}:${hub.port}/`);
@@ -1064,7 +1043,7 @@ async function main() {
   if (mutated) {
     const hadHub = Boolean(readServer());
     const hub = await ensureHub();
-    if (hub && !hadHub) writeOfflineSnapshot(tracker);
+    if (hub && !hadHub) writeOfflineSnapshot(tracker, { force: true });
   }
   console.log(show(tracker));
   // Recall before work: starting a task prints what the tracker already knows about it.

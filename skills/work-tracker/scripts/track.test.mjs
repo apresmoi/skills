@@ -1001,55 +1001,80 @@ test("tracker page script parses cleanly and all skill files contain zero em das
   }
 });
 
-test("a turn that worked without reporting gets one reminder at the next prompt, never at stop", () => {
-  const runHook = (input, args = []) => execFileSync(process.execPath, [HOOK_BIN, ...args], {
-    cwd: root, env, input: JSON.stringify({ cwd: root, session_id: "turn1", ...input }), encoding: "utf8",
+test("hooks record a chat's work by themselves: a task on first change, the reply as note and ask", () => {
+  const chat = { ...env, T3CODE_THREAD_ID: "th-chat" };
+  const runHook = (input, args = [], runEnv = chat) => execFileSync(process.execPath, [HOOK_BIN, ...args], {
+    cwd: root, env: runEnv, input: JSON.stringify({ cwd: root, session_id: "turn1", ...input }), encoding: "utf8",
   });
-  const prompt = (args = []) => runHook({ hook_event_name: "UserPromptSubmit", prompt: "go" }, args);
-  const stop = (args = []) => runHook({ hook_event_name: "Stop" }, args);
+  const prompt = (text = "go") => runHook({ hook_event_name: "UserPromptSubmit", prompt: text });
+  const stop = (extra = {}) => runHook({ hook_event_name: "Stop", ...extra });
   const edit = () => runHook({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: "a.js" } });
-  add(tracker, "builder", "Builder booleans", { status: "working" }, env);
+  const tasks = () => { const c = new RepoCache(tracker); c.sync(); return [...c.tasks.values()].filter((x) => x.thread === "th-chat"); };
 
-  // Talk-only and read-only turns owe nothing.
-  assert.equal(prompt(), "", "no note on every prompt");
+  // Talk-only and look-only turns record nothing, and no hook ever answers with a reminder.
+  assert.equal(prompt("what is this?"), "");
   runHook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: "a.js" } });
-  runHook({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "lsof -nP -iTCP:7777 >/dev/null && echo busy | head; git status" } });
-  assert.equal(stop(), "");
-  assert.equal(prompt(), "");
+  runHook({ hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "git status && ls | head" } });
+  assert.equal(stop({ last_assistant_message: "It is a demo." }), "");
+  assert.equal(tasks().length, 0);
 
-  // Work without a report: the stop is never blocked, the next prompt carries one reminder.
+  // First change: one chat task titled from the prompt. A message typed mid-turn changes nothing.
+  prompt("Fix the **login** button\nit is broken on mobile");
+  assert.equal(edit(), "");
   edit();
-  assert.equal(prompt(), "", "a message typed mid-turn joins the running turn and owes nothing yet");
-  assert.equal(stop(), "", "the final reply is never sent back");
-  const out = prompt();
-  assert.match(out, /Tracker reminder/);
-  assert.match(out, /builder \(working\): Builder booleans/);
-  stop();
-  assert.equal(prompt(), "", "only once");
+  assert.equal(prompt("also the footer"), "");
+  let [task] = tasks();
+  assert.equal(tasks().length, 1);
+  assert.equal(task.title, "Fix the login button");
+  assert.equal(task.status, "working");
+  assert.equal(task.auto, true);
 
-  // Reporting through the tracker clears it, for Codex shell calls too.
-  runHook({ hook_event_name: "PostToolUse", tool_name: "shell", tool_input: { command: ["bash", "-lc", "npm test"] } }, ["--agent", "codex"]);
-  runHook({ hook_event_name: "PostToolUse", tool_name: "shell", tool_input: { command: ["bash", "-lc", "node track.mjs set builder done"] } }, ["--agent", "codex"]);
-  stop(["--agent", "codex"]);
-  assert.equal(prompt(["--agent", "codex"]), "");
+  // The final reply: first line is the note, the closing question (not a board line) is the ask.
+  stop({ last_assistant_message: "Fixed the **login** button.\n\n- It was a z-index bug. --> **bug**\n\nShould I push it?\n\n- ⏳ Push the fix" });
+  [task] = tasks();
+  assert.equal(task.status, "waiting");
+  assert.equal(task.note, "Fixed the login button.");
+  assert.equal(task.ask.question, "Should I push it?");
+
+  // The next turn wakes the same task; a reply without a question parks it. Claude's transcript works too.
+  prompt("yes");
+  edit();
+  assert.equal(tasks()[0].status, "working");
+  const transcript = path.join(root, "t.jsonl");
+  fs.writeFileSync(transcript, [
+    { type: "assistant", message: { content: [{ type: "text", text: "Pushing now." }] } },
+    { type: "user", message: { content: "x" } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Pushed to main.\n\n- ✓ Push" }] } },
+  ].map((row) => JSON.stringify(row)).join("\n") + "\n");
+  stop({ transcript_path: transcript });
+  [task] = tasks();
+  assert.equal(tasks().length, 1);
+  assert.equal(task.status, "paused");
+  assert.equal(task.note, "Pushed to main.");
+
+  // An agent that names its own task takes over: the chat task is dropped out of sight.
+  add(tracker, "login-fix", "Login fix", { status: "working" }, chat);
+  const all = new RepoCache(tracker); all.sync();
+  assert.equal(all.tasks.get(task.id).status, "dropped");
+  assert.equal(all.tasks.get(task.id).archived, true);
 });
 
-test("a turn that ends without a report flags its thread's working tasks until the agent reports", async () => {
-  const { markIdle } = await import("./hook.mjs");
+test("a turn that ends without a report notes and flags its thread's own tasks", async () => {
+  const { closeTurn } = await import("./hook.mjs");
   const { isStalled } = await import("./store.mjs");
   const mine = { ...env, T3CODE_THREAD_ID: "th-a" };
   add(tracker, "mine", "My task", { status: "working" }, mine);
   add(tracker, "theirs", "Their task", { status: "working" }, { ...env, T3CODE_THREAD_ID: "th-b" });
   const task = (id) => { const c = new RepoCache(tracker); c.sync(); return c.tasks.get(id); };
+  const reply = { last_assistant_message: "Build is running in the background." };
 
-  assert.deepEqual(markIdle({ work: true, reported: true }, tracker, "th-a", env), [], "a reported turn flags nothing");
-  assert.deepEqual(markIdle({ work: false }, tracker, "th-a", env), [], "a talk-only turn flags nothing");
-  const before = task("mine").lastTs;
-  assert.deepEqual(markIdle({ work: true, reported: false }, tracker, "th-a", env), ["mine"], "only this thread's tasks");
+  assert.deepEqual(closeTurn({ work: true, reported: true }, tracker, "th-a", reply, env), [], "a reported turn adds nothing");
+  assert.deepEqual(closeTurn({ work: false }, tracker, "th-a", reply, env), [], "a talk-only turn adds nothing");
+  assert.deepEqual(closeTurn({ work: true, reported: false }, tracker, "th-a", reply, env), ["mine"], "only this thread's tasks");
   assert.ok(task("mine").idle);
-  assert.equal(task("mine").lastTs, before, "a flag is not news");
+  assert.equal(task("mine").note, "Build is running in the background.");
+  assert.equal(task("mine").status, "working", "an agent's own status is never changed");
   assert.equal(isStalled(task("mine")), true);
-  assert.deepEqual(markIdle({ work: true }, tracker, "th-a", env), [], "never flagged twice");
 
   change(tracker, "mine", { note: "still running the build" }, mine);
   assert.equal(task("mine").idle, undefined, "any report clears the flag");
@@ -1059,6 +1084,32 @@ test("a turn that ends without a report flags its thread's working tasks until t
   const recent = new Date(now - 60 * 1000).toISOString();
   assert.equal(isStalled(task("theirs"), { beats: [{ thread: "th-a", at: recent }], lastSessMs: now, anyBeatMs: now, now }), true);
   assert.equal(isStalled(task("theirs"), { beats: [{ thread: "th-b", at: recent }], now }), false);
+});
+
+test("the hub sends only what changed, hooks skip the log when no click waits, the offline copy is the hub's job", async () => {
+  const { pendingFlag, drainPending, writeOfflineSnapshot } = await import("./store.mjs");
+  add(tracker, "a", "Task A", { status: "working" }, env);
+  add(tracker, "b", "Task B", { status: "working" }, env);
+  const cache = new RepoCache(tracker);
+  const full = cache.snapshot();
+  assert.equal(full.mode, "snapshot");
+  change(tracker, "b", { note: "moved on" }, env);
+  const delta = cache.snapshot({ since: full.rev, epoch: full.epoch });
+  assert.equal(delta.mode, "delta");
+  assert.deepEqual(delta.items.map((x) => x.id), ["b"], "only the changed task travels");
+  assert.equal(cache.snapshot({ since: full.rev, epoch: "other" }).mode, "snapshot", "another hub life gets everything");
+
+  // No click queued: no flag, so a hook never reads the log. A click raises it; draining clears it.
+  fs.rmSync(pendingFlag(tracker), { force: true });
+  assert.deepEqual(drainPending(tracker, { env }), []);
+  applyAction(tracker, { type: "pause", id: "a" }, env);
+  assert.ok(fs.existsSync(pendingFlag(tracker)));
+  assert.equal(drainPending(tracker, { env }).length, 1);
+  assert.equal(fs.existsSync(pendingFlag(tracker)), false);
+
+  // With a hub running the CLI leaves events.js alone; forced (the hub's timer) it writes.
+  assert.equal(writeOfflineSnapshot(tracker, { env, hub: { port: 1, token: "t" } }).skipped, true);
+  assert.ok(writeOfflineSnapshot(tracker, { env, hub: { port: 1, token: "t" }, force: true }).snapshot);
 });
 
 test("attempts, decisions and recall: an agent starting work hears what failed before", async () => {

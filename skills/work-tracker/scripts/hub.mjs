@@ -23,8 +23,12 @@ import {
   readJsonSafe,
   recordAction,
   recordAnswers,
+  OFFLINE_MS,
+  appendRawEvent,
+  pendingFlag,
   serverFile,
   stateDir,
+  writeOfflineSnapshot,
 } from "./store.mjs";
 import { Worker } from "node:worker_threads";
 import { projectArch, refreshArchActivity } from "./arch.mjs";
@@ -57,6 +61,30 @@ const MIME = {
 
 const repos = new Map(); // slug -> { slug, tracker, cache, watcher, timer, usage, usageAt }
 const heartbeats = new Map(); // slug -> Map<key, { at, thread, agent, tool }>
+// Heartbeats live in memory but are saved, so a restarted hub does not see every task as stalled.
+const BEATS_FILE = path.join(stateDir(), "heartbeats.json");
+let beatsTimer = null;
+function saveBeats() {
+  clearTimeout(beatsTimer);
+  beatsTimer = null;
+  const out = {};
+  for (const [slug, map] of heartbeats) {
+    out[slug] = [...map].map(([key, hb]) => [key, { ...hb, touchMap: hb.touchMap ? [...hb.touchMap] : [] }]);
+  }
+  try { atomicWriteJson(BEATS_FILE, out); } catch {}
+}
+function loadBeats() {
+  const saved = readJsonSafe(BEATS_FILE, {}) || {};
+  const cutoff = Date.now() - HEARTBEAT_TTL_MS;
+  for (const [slug, rows] of Object.entries(saved)) {
+    const map = new Map();
+    for (const [key, hb] of rows || []) {
+      if (Date.parse(hb?.at) > cutoff) map.set(key, { ...hb, touchMap: new Map(hb.touchMap || []) });
+    }
+    if (map.size) heartbeats.set(slug, map);
+  }
+}
+loadBeats();
 const recentClicks = new Map(); // dedupeKey -> { at, response }
 const t3ProjectModelCache = new Map(); // repoRoot -> { at, provider, model, linkPrefix }
 const sseClients = new Set(); // { res, repo }
@@ -283,6 +311,8 @@ function ensureEntry(slug) {
   }
   const cache = new RepoCache(reg.tracker, { maxHistory: 100, maxTaskLog: 30 });
   cache.sync();
+  // Clicks queued before the pending flag existed still need hooks to look for them.
+  if (cache.pendingActions.size) try { fs.writeFileSync(pendingFlag(reg.tracker), "", { flag: "a" }); } catch {}
   entry = { slug, tracker: reg.tracker, cache, watcher: null, timer: null, usage: null, usageAt: 0, arch: null, archAt: 0, archLiveAt: 0 };
   try {
     entry.watcher = fs.watch(reg.tracker, (_kind, filename) => {
@@ -291,6 +321,7 @@ function ensureEntry(slug) {
       entry.timer = setTimeout(() => {
         if (entry.cache.sync() > 0) {
           broadcast("update", { slug, rev: entry.cache.rev, lastTs: entry.cache.lastTs }, slug);
+          entry.offlineTimer ||= setTimeout(() => writeOffline(entry), OFFLINE_MS);
         }
       }, 60);
     });
@@ -298,6 +329,37 @@ function ensureEntry(slug) {
   } catch {}
   repos.set(slug, entry);
   return entry;
+}
+
+// A chat task starts titled from the owner's first message; T3 names the thread better, so use that.
+function titleChatTasks(entry, threads) {
+  const named = new Map((threads || []).filter((t) => t.title && t.title !== t.threadId).map((t) => [t.threadId, t.title]));
+  if (!named.size) return;
+  entry.cache.sync();
+  for (const task of entry.cache.tasks.values()) {
+    const title = task.auto && named.get(task.thread);
+    if (title && title !== task.title) appendRawEvent(entry.tracker, { id: task.id, title, thread: task.thread });
+  }
+}
+
+// Side data (token usage, heartbeats, recent events, worktrees) is resent only when it changed:
+// each answer carries a tag per field, and a client that sends back matching tags gets it left out.
+const SIDES = ["usage", "heartbeats", "recentEvents", "worktrees", "pending"];
+function trimSides(snap, have) {
+  const held = new Map((have || "").split(",").map((pair) => pair.split(":")));
+  snap.tags = {};
+  for (const key of SIDES) {
+    const tag = crypto.createHash("sha1").update(JSON.stringify(snap[key] ?? null)).digest("base64url").slice(0, 10);
+    snap.tags[key] = tag;
+    if (snap.mode === "delta" && held.get(key) === tag) delete snap[key];
+  }
+  return snap;
+}
+
+function writeOffline(entry) {
+  clearTimeout(entry.offlineTimer);
+  entry.offlineTimer = null;
+  try { writeOfflineSnapshot(entry.tracker, { cache: entry.cache, hub: { port: activePort, token: TOKEN, slug: entry.slug }, force: true }); } catch {}
 }
 
 function findT3Bin() {
@@ -719,13 +781,16 @@ const server = http.createServer(async (req, res) => {
       if (!entry) return sendJson(req, res, 404, { error: `unknown repo: ${slug}` });
       const usage = await loadUsage(entry);
       entry.cache.sync();
+      const sinceParam = url.searchParams.get("since");
       const snap = entry.cache.snapshot({
         slug,
         usage,
         hub: { port: activePort, token: TOKEN, slug },
         heartbeats: activeHeartbeats(slug),
+        since: sinceParam ? Number.parseInt(sinceParam, 10) : null,
+        epoch: url.searchParams.get("epoch"),
       });
-      return sendJson(req, res, 200, { ...snap, worktrees: worktreeInfo(entry) });
+      return sendJson(req, res, 200, trimSides({ ...snap, worktrees: worktreeInfo(entry) }, url.searchParams.get("have")));
     }
 
     if (req.method === "GET" && sub === "history") {
@@ -763,6 +828,7 @@ const server = http.createServer(async (req, res) => {
       if (!bin) return sendJson(req, res, 200, { threads: [], active: null });
       const repoRoot = fs.realpathSync(path.dirname(entry.tracker));
       const info = await fetchT3Threads(bin, repoRoot, { force: url.searchParams.get("refresh") === "1" });
+      titleChatTasks(entry, info.threads);
       return sendJson(req, res, 200, { threads: info.threads, active: info.active });
     }
 
@@ -858,6 +924,7 @@ const server = http.createServer(async (req, res) => {
       const agent = sent.agent || prev?.agent || null;
       const provider = sent.provider || prev?.provider || (agent === "agy" ? "gemini" : (agent === "codex" ? "openai" : agent));
       heartbeats.get(slug).set(key, { at, thread: sent.thread || null, agent, provider, tool: sent.tool || null, file, touchMap });
+      beatsTimer ||= setTimeout(saveBeats, 5000);
       if ((touchedNew || (file && file !== prev?.file)) && repos.has(slug)) repos.get(slug).archDirty = true;
       return sendJson(req, res, 200, { ok: true, at });
     } catch (error) {
@@ -904,7 +971,9 @@ function closeAll() {
   for (const entry of repos.values()) {
     try { entry.watcher?.close(); } catch {}
     clearTimeout(entry.timer);
+    if (entry.offlineTimer) writeOffline(entry);
   }
+  if (beatsTimer) saveBeats();
   for (const client of sseClients) {
     try { client.res.end(); } catch {}
   }

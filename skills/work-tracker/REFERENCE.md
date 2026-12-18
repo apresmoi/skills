@@ -17,7 +17,8 @@ Per-repo folder (<repo>/.tracker/, git-excluded)
   events.jsonl            append-only event log (includes durable owner clicks & acks)
   media/                  optional visual captures attached to tasks
   index.html + icons/     fallback local page (auto-upgrades to live hub when running)
-  events.js               lean bounded offline snapshot (never dumps full raw history)
+  events.js               lean bounded offline snapshot; while a hub runs, the hub rewrites it at most every 30 s
+  pending                 present only while owner clicks wait for an agent (hooks skip the log otherwise)
 ```
 
 `T` below means `node ~/.agents/skills/work-tracker/scripts/track.mjs` (or `~/.claude/skills/work-tracker/scripts/track.mjs`).
@@ -38,7 +39,21 @@ and the shared `.gitignore` stays untouched.
 
 The local hub (`hub.mjs`) starts automatically on demand at `http://tracker.localhost:7777` (loopback only), streams live SSE updates, and shuts itself down cleanly after 30 minutes idle with no open browser tabs.
 
-## Record work
+## What hooks record by themselves
+
+With hooks installed (`T hooks install`), agents do not report progress:
+
+- **First change in a turn** (an edit, or a command that is not look-only): the chat gets a task
+  (`auto`, id `chat-...`, titled from the owner's message; the hub renames it to the T3 thread
+  title when there is one). If the chat already has open tasks, its chat task wakes to `working`.
+- **End of turn** (Claude and Codex Stop): the final reply's first line becomes the note. A chat
+  task goes to `waiting` with the closing question as its ask, or to `paused` when there is none.
+  A task the agent named itself only gets the note and an idle flag, and only if the agent did not
+  report that turn; its status stays the agent's.
+- `T add` in a chat that has an open chat task drops that chat task (archived, "continued as ID").
+- Grok and AGY have no Stop hook: their chat tasks open and wake, and stall after silence.
+
+## Record work yourself
 
 ```bash
 T add data "Build the dataset" --status working
@@ -178,9 +193,9 @@ The local hub scans coding agent session logs (Claude Code, Codex, Grok, and Ant
 ## What the page shows
 
 - **All-Repos Switcher & Overview:** switch between any tracked project or open the cross-repo exception dashboard sorted by what needs your eye.
-- **Lean & live:** receives Server-Sent Events from the shared local hub and loads pre-folded snapshots (never re-parsing full JSONL histories on every refresh), with on-demand older history pagination.
+- **Lean & live:** receives Server-Sent Events from the shared local hub and loads pre-folded snapshots, then only the tasks, facts, attempts and workflows changed since its copy (`?since=REV&epoch=E`), and paints its last copy from the browser before syncing, with on-demand older history pagination.
 - **Harness-matched skins:** matches T3 Code, Cursor, VS Code, or Claude automatically, with a top-right skin switcher (including T3 Light, Warm Paper, and Terminal).
-- **Waiting on you / calm bar:** surfaces decisions and stalled working tasks at the top: a task is stalled when its agent ended a turn without reporting, or when nothing came from its own thread for 20 minutes, or shows a quiet All clear bar when nothing needs you.
+- **Waiting on you / calm bar:** surfaces decisions and stalled working tasks at the top: a task is stalled when its agent stopped while the task was its own and `working`, or when nothing came from its own thread for 20 minutes, or shows a quiet All clear bar when nothing needs you.
 - **Durable one-click steering:** Pause, Resume, Snooze +1d, Wake now, Promote to Next, Prune, and Steer buttons save immediately and display `queued for agent` until acknowledged.
 - **Work shows live work only:** archived tasks, and anything finished over a day ago, move to History; a toggle at the bottom shows them again.
 - **Work, Flow map, Wishlist, History, Spending:** compact narrow-pane cards, progressive disclosure sub-tabs (`Summary | Log | Details`), clickable visual captures, SVG flow graph, separate wishlist catalog, paginated history, and token spend.

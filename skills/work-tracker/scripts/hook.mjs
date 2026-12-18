@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Global work-tracker lifecycle hook for Claude Code, Codex, Grok, and Antigravity (AGY).
-// No-ops in <5ms outside tracked repos. Inside tracked repos, sends a best-effort in-memory
-// heartbeat to the local hub and drains queued owner clicks exact-once on delivery-capable events.
+// No-ops in <5ms outside tracked repos. Inside tracked repos it records the work itself, so agents
+// do not have to: a chat that changes things gets a task, and each finished turn adds its reply's
+// first line as a note (and its closing question as an ask). It also sends a best-effort heartbeat
+// to the local hub and drains queued owner clicks exact-once on delivery-capable events.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +20,6 @@ import {
   stateDir,
 } from "./store.mjs";
 
-const TRACK = path.join(path.dirname(fileURLToPath(import.meta.url)), "track.mjs");
 const TURN_TTL_MS = 2 * 24 * 60 * 60 * 1000;
 // Tracker commands that write; `show`, `drain`, `serve` and friends only read.
 const REPORT_RE = /(track\.mjs["']?|\bT)\s+(add|set|note|ask|wish|promote|prune|archive)\b/;
@@ -175,13 +177,14 @@ export function isLookOnly(rawArgs) {
 // Agents with a Stop hook mark the end of each turn; a prompt that arrives before that end is
 // the owner typing mid-turn, so it joins the running turn and owes nothing yet.
 const STOP_AGENTS = new Set(["claude", "codex"]);
-export function recordTurn(key, eventName, { kind, rawArgs, agent = "claude" }, env = process.env) {
+export function recordTurn(key, eventName, { kind, rawArgs, agent = "claude", prompt = "" }, env = process.env) {
   if (eventName === "UserPromptSubmit") {
     const prev = readTurn(key, env);
     if (prev && prev.ended === false) return null;
     pruneTurns(env);
-    writeTurn(key, { start: new Date().toISOString(), work: false, reported: false, ...(STOP_AGENTS.has(agent) ? { ended: false } : {}) }, env);
-    return prev;
+    const turn = { start: new Date().toISOString(), work: false, reported: false, prompt: String(prompt || "").slice(0, 400), ...(STOP_AGENTS.has(agent) ? { ended: false } : {}) };
+    writeTurn(key, turn, env);
+    return turn;
   }
   if (eventName === "Stop") {
     const turn = readTurn(key, env);
@@ -194,35 +197,96 @@ export function recordTurn(key, eventName, { kind, rawArgs, agent = "claude" }, 
   const reported = turn.reported || isReport;
   const work = turn.work || (!isReport && kind !== "read" && !isLookOnly(rawArgs));
   if (reported === turn.reported && work === turn.work) return;
-  writeTurn(key, { ...turn, work, reported }, env);
+  const next = { ...turn, work, reported };
+  writeTurn(key, next, env);
+  // The first change in a turn is when the chat's task gets claimed.
+  return work && !turn.work ? next : undefined;
 }
 
-// A turn that did work without reporting gets one reminder at the start of the next turn.
-// Never at the end: blocking the stop made agents rewrite their final reply.
-export function owedReminder(prev, tracker, thread = null) {
-  if (!prev?.work || prev.reported) return "";
+const OPEN = new Set(["working", "waiting", "paused", "next", "planned"]);
+
+function threadTasks(tracker, thread) {
   const cache = new RepoCache(tracker);
   cache.sync();
-  const open = [...cache.tasks.values()].filter((t) => t.kind !== "wish"
-    && ["working", "waiting", "paused", "next"].includes(t.status)
-    && (!thread || t.thread === thread));
-  const lines = open.slice(0, 8).map((t) => `- ${t.id} (${t.status}): ${t.title}`);
-  return [
-    `Tracker reminder: your last turn changed things without updating the project tracker. Update it quietly (node ${TRACK} set|note|add), then answer this message as usual.`,
-    lines.length ? `Your open tasks:\n${lines.join("\n")}` : "",
-  ].filter(Boolean).join("\n");
+  return [...cache.tasks.values()].filter((t) => t.kind !== "wish" && t.thread === thread && OPEN.has(t.status) && !t.archived);
 }
 
-// A turn that worked without reporting leaves its working tasks flagged until the agent reports.
-export function markIdle(turn, tracker, thread, env = process.env) {
-  if (!thread || !turn?.work || turn.reported) return [];
-  const cache = new RepoCache(tracker);
-  cache.sync();
-  const ids = [...cache.tasks.values()]
-    .filter((t) => t.kind !== "wish" && t.status === "working" && t.thread === thread && !t.idle)
-    .map((t) => t.id);
-  for (const id of ids) appendRawEvent(tracker, { id, idle: true, thread }, env);
-  return ids;
+const clean = (line) => line.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+
+export function autoTitle(prompt) {
+  const line = clean(String(prompt || "").split("\n").find((l) => l.trim()) || "");
+  return line ? (line.length > 80 ? `${line.slice(0, 79)}…` : line) : "";
+}
+
+function autoId(title, thread) {
+  const words = title.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, 3);
+  const tag = crypto.createHash("sha1").update(`${thread}:${Date.now()}`).digest("hex").slice(0, 4);
+  return ["chat", ...words, tag].join("-");
+}
+
+// First change in a turn: give the chat a task when it has none, and wake its own task if it slept.
+export function claimTask(tracker, thread, turn, env = process.env) {
+  if (!thread) return null;
+  const open = threadTasks(tracker, thread);
+  if (!open.length) {
+    const title = autoTitle(turn?.prompt) || `Chat ${thread.slice(0, 8)}`;
+    const id = autoId(title, thread);
+    appendRawEvent(tracker, { id, title, kind: "task", status: "working", auto: true, thread }, env);
+    return id;
+  }
+  for (const t of open) if (t.auto && t.status !== "working") appendRawEvent(tracker, { id: t.id, status: "working", thread }, env);
+  return open[0].id;
+}
+
+// The final reply: its first line is the note; a closing question (not a list line) becomes the ask.
+export function readReply(text) {
+  const lines = String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const first = clean(lines[0] || "");
+  const note = first.length > 220 ? `${first.slice(0, 219)}…` : first;
+  const question = [...lines].reverse().find((l) => !/^([-*+]|\d+[.)]|[▶⏸⏳⏹✗✓])\s/.test(l) && l.endsWith("?"));
+  return { note, question: question ? clean(question) : "" };
+}
+
+export function lastReply(payload) {
+  if (typeof payload?.last_assistant_message === "string") return payload.last_assistant_message;
+  const file = payload?.transcript_path;
+  if (!file) return "";
+  try {
+    const size = fs.statSync(file).size;
+    const len = Math.min(size, 512 * 1024);
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, "r");
+    try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
+    const rows = buf.toString("utf8").split("\n");
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (!rows[i].includes('"assistant"')) continue;
+      let row;
+      try { row = JSON.parse(rows[i]); } catch { continue; }
+      if (row.type !== "assistant" || row.isSidechain) continue;
+      const text = (row.message?.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
+      if (text) return text;
+    }
+  } catch {}
+  return "";
+}
+
+// End of a turn that changed things. Chat tasks go to waiting (with the ask) or paused, with the
+// reply's first line as a note. Tasks an agent runs itself only get the note, and only when the
+// agent did not report this turn; they are flagged idle because their agent stopped.
+export function closeTurn(turn, tracker, thread, payload, env = process.env) {
+  if (!thread || !turn?.work) return [];
+  const { note, question } = readReply(lastReply(payload));
+  const touched = [];
+  for (const t of threadTasks(tracker, thread)) {
+    if (t.auto) {
+      appendRawEvent(tracker, { id: t.id, status: question ? "waiting" : "paused", ...(note ? { note } : {}), ...(question ? { ask: { question, options: [] } } : {}), thread }, env);
+    } else if (!turn.reported && t.status === "working") {
+      if (note) appendRawEvent(tracker, { id: t.id, note, thread }, env);
+      appendRawEvent(tracker, { id: t.id, idle: true, thread }, env);
+    } else continue;
+    touched.push(t.id);
+  }
+  return touched;
 }
 
 async function main() {
@@ -254,8 +318,8 @@ async function main() {
     || process.env.GROK_SESSION_ID
     || null;
   if (eventName === "Stop") {
-    // Never block the final reply; only flag this thread's working tasks for the owner.
-    if (turnKey) try { markIdle(recordTurn(turnKey, "Stop", { agent }), tracker, thread); } catch {}
+    // Never block the final reply; record it instead.
+    if (turnKey) try { closeTurn(recordTurn(turnKey, "Stop", { agent }), tracker, thread, payload); } catch {}
     return;
   }
 
@@ -264,11 +328,11 @@ async function main() {
   const files = extractFiles(rawArgs);
   const file = files[0] || null;
   const kind = classifyTool(tool);
-  let reminder = "";
   if (turnKey) {
     try {
-      const prev = recordTurn(turnKey, eventName, { kind, rawArgs, agent });
-      if (eventName === "UserPromptSubmit") reminder = owedReminder(prev, tracker, detectThread(process.env));
+      const prompt = payload?.prompt ?? payload?.user_prompt ?? payload?.userPrompt ?? "";
+      const claimed = recordTurn(turnKey, eventName, { kind, rawArgs, agent, prompt });
+      if (claimed && /^PostToolUse/.test(eventName)) claimTask(tracker, thread, claimed);
     } catch {}
   }
 
@@ -301,7 +365,7 @@ async function main() {
   const lines = canDeliverContext(agent, eventName)
     ? drainPending(tracker, { thread, env: process.env })
     : [];
-  emitResponse(agent, eventName, lines, reminder);
+  emitResponse(agent, eventName, lines);
 }
 
 const invoked = (() => {

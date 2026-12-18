@@ -13,7 +13,7 @@ export const GLYPH = {
 };
 export const FIELDS = [
   "title", "parent", "status", "progress", "note", "desc", "agent", "model",
-  "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread", "archived",
+  "pr", "ask", "answer", "img", "caption", "until", "after", "blocker", "kind", "tag", "thread", "archived", "auto",
 ];
 export const MEDIA_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"]);
 export const STALL_MS = 20 * 60 * 1000;
@@ -340,6 +340,7 @@ export class RepoCache {
     this.byteOffset = 0;
     this.tail = "";
     this.rev = 0;
+    this.epoch = crypto.randomBytes(4).toString("hex");
     this.totalEvents = 0;
     this.firstTs = null;
     this.lastTs = null;
@@ -357,8 +358,16 @@ export class RepoCache {
     this.recentEvents = [];
   }
 
+  // The one set of rules that turns the log into tasks, facts and flows, for any list of events.
+  static fromEvents(events) {
+    const cache = new RepoCache(path.join(os.tmpdir(), "work-tracker-fold", ".tracker"));
+    for (const event of events) cache.applyEvent(event);
+    return cache;
+  }
+
   applyEvent(event) {
     const index = this.totalEvents++;
+    const rev = this.rev + 1;
     if (!this.firstTs && event.ts) this.firstTs = event.ts;
     if (event.ts) this.lastTs = event.ts;
     if (event.project) this.name = event.project;
@@ -392,6 +401,7 @@ export class RepoCache {
         });
       }
       const task = this.tasks.get(event.id);
+      task.rev = rev;
       // The agent's turn ended without a report: flag the task, but it is not news, so lastTs stays.
       if (event.idle) {
         task.idle = event.ts;
@@ -432,14 +442,17 @@ export class RepoCache {
       task.log.push(compactLog);
       if (task.log.length > this.maxTaskLog) task.log.shift();
     }
-    if (event.fact) applyFact(this.facts, event);
-    if (event.attempt) applyAttempt(this.attempts, event);
+    if (event.fact) applyFact(this.facts, event).rev = rev;
+    if (event.attempt) {
+      applyAttempt(this.attempts, event).rev = rev;
+      if (event.fixes && this.attempts.has(event.fixes)) this.attempts.get(event.fixes).rev = rev;
+    }
     // An orchestrator's graph: the latest registration wins, earlier ones stay in the log.
     if (event.workflow) {
       this.workflows.set(event.workflow, {
         id: event.workflow, title: event.title || event.workflow, desc: event.desc || "",
         steps: event.steps || [], edges: event.edges || [], ts: event.ts,
-        agent: event.agent, thread: event.thread, model: event.model,
+        agent: event.agent, thread: event.thread, model: event.model, rev,
       });
     }
     this.pushRecent(index, event);
@@ -485,16 +498,21 @@ export class RepoCache {
     return added;
   }
 
-  snapshot({ slug = null, usage = null, harness = null, hub = null, heartbeats = null } = {}) {
+  snapshot({ slug = null, usage = null, harness = null, hub = null, heartbeats = null, since = null, epoch = null } = {}) {
     this.sync();
+    // A client that already holds rev `since` of this cache gets only the items changed after it.
+    const delta = since != null && epoch === this.epoch && since <= this.rev;
+    const fresh = (map) => [...map.values()].filter((x) => !delta || x.rev > since);
     // Finished tasks keep only their last few log lines here; the full story is in History.
-    const items = [...this.tasks.values()].map((t) => (t.status === "done" || t.status === "dropped") && t.log.length > CLOSED_LOG
+    const items = fresh(this.tasks).map((t) => (t.status === "done" || t.status === "dropped") && t.log.length > CLOSED_LOG
       ? { ...t, log: t.log.slice(-CLOSED_LOG) } : t);
     const pending = [...this.pendingActions.values()];
     const historyStart = this.recentEvents.length ? this.recentEvents[0].index : this.totalEvents;
     return {
-      mode: "snapshot",
+      mode: delta ? "delta" : "snapshot",
       rev: this.rev,
+      epoch: this.epoch,
+      ...(delta ? { since } : {}),
       slug,
       name: this.name,
       about: this.about || "",
@@ -505,9 +523,9 @@ export class RepoCache {
       historyStart,
       historyHasMore: historyStart > 0,
       items,
-      facts: [...this.facts.values()],
-      attempts: [...this.attempts.values()],
-      workflows: [...this.workflows.values()],
+      facts: fresh(this.facts),
+      attempts: fresh(this.attempts),
+      workflows: fresh(this.workflows),
       spend: this.spend,
       budgets: this.budgets,
       pending,
@@ -607,7 +625,13 @@ export function appendRawEvent(tracker, fields, env = process.env) {
   for (const [key, value] of Object.entries(fields)) if (value != null) event[key] = value;
   if (thread) event.thread = thread;
   fs.appendFileSync(path.join(tracker, "events.jsonl"), `${JSON.stringify(event)}\n`);
+  if (event.actionId) fs.writeFileSync(pendingFlag(tracker), "");
   return event;
+}
+
+// Present while owner clicks wait for an agent, so hooks skip reading the log when nothing waits.
+export function pendingFlag(tracker) {
+  return path.join(tracker, "pending");
 }
 
 export function readStoredHarness(tracker) {
@@ -618,7 +642,11 @@ export function readStoredHarness(tracker) {
 }
 
 // Write a bounded, lean offline snapshot to .tracker/events.js so file:// stays fast at any history size.
-export function writeOfflineSnapshot(tracker, { env = process.env, cache = null, hub = undefined } = {}) {
+// The offline copy (events.js) serves the page opened as a file. While a hub runs, the hub owns it
+// and rewrites it at most every OFFLINE_MS, so agents never pay for it on each update.
+export const OFFLINE_MS = 30_000;
+export function writeOfflineSnapshot(tracker, { env = process.env, cache = null, hub = undefined, force = false } = {}) {
+  if (!force && (hub || readServer(env))) return { reg: null, snapshot: null, skipped: true };
   const store = cache ?? new RepoCache(tracker, { maxHistory: 60, maxTaskLog: 20 });
   store.sync();
   const reg = registerRepo(tracker, store.name, env);
@@ -894,6 +922,7 @@ export function ackActions(tracker, actionIds, by, { env = process.env, cache = 
 
 // Exact-once delivery: claim matching unacked clicks/answers, append ack rows, return summary lines.
 export function drainPending(tracker, { thread = null, all = false, kinds = null, env = process.env } = {}) {
+  if (!fs.existsSync(pendingFlag(tracker))) return [];
   return withDrainLock(tracker, () => {
     const store = new RepoCache(tracker);
     store.sync();
@@ -902,6 +931,7 @@ export function drainPending(tracker, { thread = null, all = false, kinds = null
       if (all || !thread) return true;
       return !entry.thread || entry.thread === thread;
     });
+    if (matched.length === store.pendingActions.size) fs.rmSync(pendingFlag(tracker), { force: true });
     if (!matched.length) return [];
     const lines = [];
     for (const entry of matched) {
